@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { DefaultExecutor } from "./default.js";
+import { refreshAutoClawToken } from "../services/tokenRefresh/providers.js";
 
 // AutoClaw (Zhipu's autoglm agent client), cloned from the community plugin
 // (magpie-community/plugins packages/autoclaw), overseas gateway
@@ -458,18 +459,68 @@ export class AutoClawExecutor extends AutoClawExecutorBase {
     return rewritten;
   }
 
-  buildUrl(model, stream, urlIndex = 0, credentials = null) {
-    // The overseas gateway bounces a spent token between hosts: the plugin
-    // retries the other host once on a 401/403 that is not the account's.
-    return (urlIndex === 0 ? GLOBAL_HOST : CN_HOST) + CHAT_PATH;
+  /**
+   * True when this account belongs on the CN host.
+   *
+   * The two hosts hold *different accounts*, not two routes to the same data: a
+   * token minted on the global host (Google/z.ai sign-in, `source_id`
+   * `autoclawrefresh_token`) answers `401 401001 Invalid token` on the CN host
+   * even when freshly refreshed — verified live 2026-11-22 with all five
+   * accounts. The old code treated CN as a fallback route and rotated every
+   * 401 onto it, which is what turned one slow global request into a
+   * five-account 401 storm.
+   *
+   * The SMS accounts (`source_id` starting `agent*`, minted on the CN host) are
+   * the mirror case, so the host is picked from the credential, never from the
+   * fallback index. `isCn`/`source_id` on the stored credential wins; the
+   * refresh token's `source_id` claim is the fallback.
+   */
+  isCnAccount(credentials) {
+    const direct = credentials?.isCn ?? credentials?.providerSpecificData?.isCn;
+    if (typeof direct === "boolean") return direct;
+    const sid = jwtClaim(credentials?.refreshToken, "source_id");
+    return /^agent/i.test(String(sid || ""));
   }
 
-  getBaseUrls() {
-    return [GLOBAL_HOST + CHAT_PATH, CN_HOST + CHAT_PATH];
+  buildUrl(model, stream, urlIndex = 0, credentials = null) {
+    // No cross-host fallback: the other host holds other accounts (see
+    // isCnAccount), so a 401 here is an account/token problem, not a routing
+    // one. getBaseUrls() reports exactly one host, so urlIndex never advances.
+    return (this.isCnAccount(credentials) ? CN_HOST : GLOBAL_HOST) + CHAT_PATH;
+  }
+
+  getBaseUrls(credentials = null) {
+    return [(this.isCnAccount(credentials) ? CN_HOST : GLOBAL_HOST) + CHAT_PATH];
   }
 
   parseRetry(response, urlIndex) {
     return false;
+  }
+
+  /**
+   * Re-mint the token on a 401/403.
+   *
+   * Without this override the refresh-and-retry path in chatCore was dead for
+   * AutoClaw: `DefaultExecutor.refreshCredentials` looks the provider up in its
+   * `refreshers` table, AutoClaw is not in it, so it returned null instantly.
+   * `refreshWithRetry` then burned its three attempts on a function that never
+   * made a network call and logged "All 3 retry attempts failed" — which reads
+   * exactly like a broken refresh while the refresh endpoint was healthy all
+   * along (verified: `POST /userapi/v1/refresh` → `code 0` with these tokens).
+   *
+   * The current access token rides along because upstream expects the desktop
+   * client's `authorization` header on the refresh call too.
+   */
+  async refreshCredentials(credentials, log) {
+    if (!credentials?.refreshToken) return null;
+    const isCn = this.isCnAccount(credentials);
+    const next = await refreshAutoClawToken(credentials.refreshToken, log, isCn, credentials.accessToken);
+    if (!next?.accessToken) return null;
+    return {
+      accessToken: next.accessToken,
+      refreshToken: next.refreshToken || credentials.refreshToken,
+      expiresAt: next.expiresAt,
+    };
   }
 
   computeRetryDelay() {
