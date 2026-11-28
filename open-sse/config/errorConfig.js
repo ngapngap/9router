@@ -38,6 +38,14 @@ export const BACKOFF_CONFIG = {
 // Default cooldown for transient/unknown errors
 export const TRANSIENT_COOLDOWN_MS = 30 * 1000;
 
+// An empty AutoClaw wallet ("Insufficient points") is not a rate limit: it stays empty
+// until points are granted again, and the wallet endpoint reports no reset time. Lock the
+// ACCOUNT (not the model) for an hour, then re-probe the wallet every 30 minutes; the probe
+// clears the lock as soon as points are back, and extends it by another 30 minutes while
+// they are not.
+export const POINTS_EXHAUSTED_COOLDOWN_MS = 60 * 60 * 1000;
+export const POINTS_RECHECK_MS = 30 * 60 * 1000;
+
 // Hard cap for provider-reported rate limit cooldown (e.g. codex resets_at can be 5-6h)
 export const MAX_RATE_LIMIT_COOLDOWN_MS = 30 * 60 * 1000;
 
@@ -63,6 +71,11 @@ export const ERROR_RULES = [
   { provider: "codebuddy-intl", text: "request illegal", backoff: true },
   { provider: "codebuddy-intl", text: "conversation id missing", backoff: true },
   { text: "no credentials",           cooldownMs: COOLDOWN.long },
+  // AutoClaw's wallet is empty ("429 Insufficient points"). Account-wide: every model on
+  // this connection spends the same wallet, so locking one model leaves the others to hit
+  // the same wall. Locked for an hour and re-probed every 30 minutes by the points
+  // re-check job, which clears the lock once points are granted again.
+  { text: "insufficient points",      cooldownMs: POINTS_EXHAUSTED_COOLDOWN_MS, accountWide: true, pointsExhausted: true },
   { text: "request not allowed",      cooldownMs: COOLDOWN.short },
   { text: "improperly formed request", cooldownMs: COOLDOWN.long },
   { text: "rate limit",               backoff: true },

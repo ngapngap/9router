@@ -118,6 +118,12 @@ async function runHeavyStartup() {
   import("@/sse/services/backgroundTokenRefresh.js")
     .then(({ startBackgroundTokenRefresh }) => startBackgroundTokenRefresh())
     .catch((e) => console.log("[BackgroundTokenRefresh] scheduler start failed:", e.message));
+
+  // AutoClaw wallet re-check: connections locked by "429 Insufficient points" are probed
+  // every 30 minutes and returned to rotation as soon as points are granted again.
+  import("@/sse/services/pointsRecheck.js")
+    .then(({ startPointsRecheck }) => startPointsRecheck())
+    .catch((e) => console.log("[PointsRecheck] scheduler start failed:", e.message));
 }
 
 // Cheap local check: keeps the scheduler module (and its provider graph) unloaded

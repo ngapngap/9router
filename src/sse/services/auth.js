@@ -1,7 +1,7 @@
 import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
-import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
+import { MAX_RATE_LIMIT_COOLDOWN_MS, POINTS_RECHECK_MS } from "open-sse/config/errorConfig.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import * as log from "../utils/logger.js";
@@ -254,7 +254,7 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
   const githubResetAtMs = githubMonthlyResetMs(status, errorText, provider);
 
   // Provider-specific precise cooldown (e.g. codex usage_limit_reached resets_at) overrides backoff
-  let shouldFallback, cooldownMs, newBackoffLevel;
+  let shouldFallback, cooldownMs, newBackoffLevel, accountWide = false, pointsExhausted = false;
   if (githubResetAtMs) {
     shouldFallback = true;
     cooldownMs = githubResetAtMs - Date.now();
@@ -267,15 +267,27 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
       : Math.min(resetsAtMs - Date.now(), MAX_RATE_LIMIT_COOLDOWN_MS);
     newBackoffLevel = 0;
   } else {
-    ({ shouldFallback, cooldownMs, newBackoffLevel } = checkFallbackError(status, errorText, backoffLevel, resolveProviderId(provider)));
+    ({ shouldFallback, cooldownMs, newBackoffLevel, accountWide, pointsExhausted } =
+      checkFallbackError(status, errorText, backoffLevel, resolveProviderId(provider)));
   }
   if (!shouldFallback) return { shouldFallback: false, cooldownMs: 0 };
 
   const reason = typeof errorText === "string" ? errorText.slice(0, 200) : "Provider error";
-  const lockUpdate = buildModelLockUpdate(githubResetAtMs ? null : model, cooldownMs);
+  // An account-wide refusal (an empty wallet) locks every model of this connection, not
+  // just the one that happened to ask. The points re-check job clears it once the wallet
+  // is refilled; pointsRecheckAt is what that job looks for.
+  const lockModel = accountWide ? null : (githubResetAtMs ? null : model);
+  const lockUpdate = buildModelLockUpdate(lockModel, cooldownMs);
+  const exhaustedUpdate = pointsExhausted
+    ? {
+        pointsExhaustedUntil: new Date(Date.now() + cooldownMs).toISOString(),
+        pointsRecheckAt: new Date(Date.now() + POINTS_RECHECK_MS).toISOString(),
+      }
+    : {};
 
   await updateProviderConnection(connectionId, {
     ...lockUpdate,
+    ...exhaustedUpdate,
     testStatus: "unavailable",
     lastError: reason,
     errorCode: status,
@@ -311,10 +323,13 @@ export async function clearAccountError(connectionId, currentConnection, model =
 
   if (!conn.testStatus && !conn.lastError && allLockKeys.length === 0) return;
 
-  // Keys to clear: current model's lock + all expired locks
+  // Keys to clear: current model's lock + all expired locks. An account-wide lock is kept
+  // while its wallet is known to be empty: a success on one model must not put a
+  // points-exhausted connection back into rotation for the others.
+  const pointsExhausted = conn.pointsExhaustedUntil && new Date(conn.pointsExhaustedUntil).getTime() > now;
   const keysToClear = allLockKeys.filter(k => {
     if (model && k === `modelLock_${model}`) return true; // succeeded model
-    if (model && k === "modelLock___all") return true;    // account-level lock
+    if (model && k === "modelLock___all") return !pointsExhausted;    // account-level lock
     const expiry = conn[k];
     return expiry && new Date(expiry).getTime() <= now;   // expired
   });
