@@ -43,7 +43,7 @@ export default {
     baseUrl: "https://zcode.z.ai/api/v1/zcode-plan/anthropic/v1/messages",
     balanceUrl: "https://zcode.z.ai/api/v1/zcode-plan/billing/balance",
     subscriptionListUrl: "https://api.z.ai/api/biz/subscription/list",
-    appVersion: "3.16.3",
+    appVersion: "4.0.0",
   },
   transport: {
     baseUrl: "https://api.z.ai/api/anthropic/v1/messages",
