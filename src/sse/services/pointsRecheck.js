@@ -165,10 +165,15 @@ export async function runPointsRecheckTick(deps = {}) {
 /** Start the interval. Idempotent. */
 export function startPointsRecheck({ intervalMs } = {}) {
   if (started) return false;
+  // Two module instances can exist in one server: the bundled one that instrumentation
+  // loads and the one a route's graph loads. Both would keep their own interval and probe
+  // every wallet twice, so the guard lives on the process, not on the module.
+  if (globalThis.__pointsRecheckStarted) return false;
   if (isTruthyEnv(process.env.DISABLE_POINTS_RECHECK)) return false;
   if (isNonServerRuntime()) return false;
 
   started = true;
+  globalThis.__pointsRecheckStarted = true;
   const period = Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : DEFAULT_INTERVAL_MS;
   const safeTick = () => {
     runPointsRecheckTick().catch((err) => {
@@ -196,4 +201,5 @@ export function stopPointsRecheck() {
     intervalHandle = null;
   }
   started = false;
+  globalThis.__pointsRecheckStarted = false;
 }
