@@ -51,6 +51,20 @@ function startAppError(status, text) {
     return null;
   }
   const code = body?.code;
+  const codeText = code == null || typeof code === "object" ? "" : String(code).trim();
+  // `{"code":0,"msg":""}` is the plan channel's silent refusal: HTTP 200, an empty
+  // envelope and no frames. It carries no error code, so the table below never
+  // matched it and the turn ended as a success with zero tokens — the empty reply
+  // clients see. It is a refusal all the same: raise it.
+  if ((codeText === "0" || codeText === "") && !body?.type && !body?.content && !body?.choices) {
+    const said = typeof body?.msg === "string" ? body.msg.trim() : "";
+    return {
+      status: 502,
+      message: said
+        ? `ZCode refused the request: ${said}`
+        : "ZCode answered with an empty envelope (200, no content, no error). The Start Plan channel refused the request; retry, or use another provider.",
+    };
+  }
   if (code == null || typeof code === "object" || !APP_ERROR_CODE.test(String(code).trim())) return null;
   const scalar = (value) => (value == null || typeof value === "object" ? "" : String(value));
   const msg = scalar(body.msg) || scalar(body.message) || "ZCode refused the request";
