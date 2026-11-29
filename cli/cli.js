@@ -67,18 +67,6 @@ const { ensureSqliteRuntime, buildEnvWithRuntime } = require("./hooks/sqliteRunt
 const { ensureTrayRuntime } = require("./hooks/trayRuntime");
 const args = process.argv.slice(2);
 
-// Subcommands (`9router xai video …`) run against an already-running gateway
-// and bypass the launcher flow (no runtime self-heal, no server spawn).
-if (args[0] === "xai" && args[1] === "video") {
-  const { run } = require("./src/cli/commands/xaiVideo");
-  run(args.slice(2))
-    .then((code) => process.exit(code))
-    .catch((err) => {
-      console.error(`❌ ${err?.message || err}`);
-      process.exit(1);
-    });
-  return;
-}
 
 // `9router connect <url>` configures local CLI tools against a remote server, and
 // `9router show` prints what they're currently set to — no local server, no
@@ -172,9 +160,6 @@ Commands:
                       (npx 9router connect http://host:20128 — no install needed)
   show [tool…]        Show each CLI tool's current 9router config and models
                       (e.g. 9router show claude)
-  xai video --prompt "..." --output video.mp4
-                      Generate a Grok Imagine video via the running gateway
-                      (see: ${APP_NAME} xai video --help)
 `);
     process.exit(0);
   } else if (args[i] === "--version" || args[i] === "-v") {

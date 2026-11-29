@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import PropTypes from "prop-types";
 import { Button, Modal, Select, Toggle } from "@/shared/components";
-import { CAPACITY_META, STT_TRANSPORT_META, STT_TRANSPORTS } from "@/shared/constants/models";
+import { CAPACITY_META } from "@/shared/constants/models";
 
 const defaultCaps = () => Object.fromEntries(Object.keys(CAPACITY_META).map((key) => [key, false]));
 
@@ -13,8 +13,6 @@ export default function AddCustomModelModal({ isOpen, providerAlias, providerDis
   const [testStatus, setTestStatus] = useState(null); // null | "testing" | "ok" | "error"
   const [testError, setTestError] = useState("");
   const [saving, setSaving] = useState(false);
-  // Realtime dispatch marker for the transport select; "" = provider default REST.
-  const [transport, setTransport] = useState("");
 
   // Reset state when modal opens
   useEffect(() => {
@@ -52,9 +50,7 @@ export default function AddCustomModelModal({ isOpen, providerAlias, providerDis
     if (!cleanId || saving) return;
     setSaving(true);
     try {
-      // caps.stt is UI-only; the parent save flow derives the model type from
-      // it and forwards the pinned transport (null unless the caller picked one).
-      await onSave(cleanId, caps, caps.stt ? transport : null);
+      await onSave(cleanId, caps);
     } finally {
       setSaving(false);
     }
@@ -108,32 +104,6 @@ export default function AddCustomModelModal({ isOpen, providerAlias, providerDis
               />
             ))}
           </div>
-        </div>
-
-        {/* STT is a model TYPE, not a chat capability: the save flow turns this
-            flag into type "stt" (the API honours a transport only on stt
-            records). The select pins the realtime dispatch marker persisted
-            with the model; the whitelist is the shared STT_TRANSPORT_META. */}
-        <div>
-          <Toggle
-            checked={!!caps.stt}
-            onChange={(v) => { setCaps((prev) => ({ ...prev, stt: v })); if (!v) setTransport(""); }}
-            label="Speech to text"
-            description="Transcribes audio via /v1/audio/transcriptions"
-            size="sm"
-          />
-          {caps.stt && (
-            <div className="mt-3">
-              <Select
-                label="Transport"
-                value={transport}
-                onChange={(e) => setTransport(e.target.value)}
-                placeholder="Provider default (REST)"
-                options={STT_TRANSPORTS.map((t) => ({ value: t, label: STT_TRANSPORT_META[t].label }))}
-                hint="Realtime transport marker for the STT dispatcher. Empty keeps the provider's REST format."
-              />
-            </div>
-          )}
         </div>
 
         {/* Test result */}

@@ -2,19 +2,16 @@
 import REGISTRY from "open-sse/providers/registry/index.js";
 import { RISK_NOTICE } from "@/shared/constants/providersDisplay.js";
 
-const MEDIA_ENTRY_KEYS = [
-  "serviceKinds", "ttsConfig", "sttConfig", "embeddingConfig",
-  "imageConfig", "imageToTextConfig", "videoConfig", "musicConfig",
-  "searchViaChat", "searchConfig", "fetchConfig", "credentialFallback", "systemoneConfig",
-  "modelsFetcher", "mediaPriority", "hiddenKinds",
+// Optional per-provider fields copied from the registry entry into the UI object.
+const OPTIONAL_ENTRY_KEYS = [
+  "credentialFallback", "modelsFetcher",
 ];
 
 // Build provider UI object from registry entry
 function buildProviderEntry(r) {
-  const mediaFields = {};
-  if (r.media) Object.assign(mediaFields, r.media);
-  for (const k of MEDIA_ENTRY_KEYS) {
-    if (r[k] !== undefined) mediaFields[k] = r[k];
+  const extraFields = {};
+  for (const k of OPTIONAL_ENTRY_KEYS) {
+    if (r[k] !== undefined) extraFields[k] = r[k];
   }
   const display = { ...(r.display || {}) };
   if (display.deprecationNotice === "RISK_NOTICE") display.deprecationNotice = RISK_NOTICE;
@@ -23,7 +20,7 @@ function buildProviderEntry(r) {
     id: r.id,
     alias: r.uiAlias || r.alias,
     ...(r.hidden ? { hidden: true } : {}),
-    ...mediaFields,
+    ...extraFields,
     ...(r.priority !== undefined ? { priority: r.priority } : {}),
     ...(r.hasFree ? { hasFree: true } : {}),
     ...(r.thinkingConfig ? { thinkingConfig: r.thinkingConfig } : {}),
@@ -70,23 +67,8 @@ export const APIKEY_PROVIDERS = byCategory("apikey");
 // Web Cookie Providers (use browser session cookie instead of API key)
 export const WEB_COOKIE_PROVIDERS = byCategory("webCookie");
 
-// Media provider kinds — each kind maps to a route and endpoint config
-export const MEDIA_PROVIDER_KINDS = [
-  { id: "embedding",   label: "Embedding",      icon: "data_array",        endpoint: { method: "POST", path: "/v1/embeddings" } },
-  { id: "image",       label: "Text to Image",  icon: "brush",             endpoint: { method: "POST", path: "/v1/images/generations" } },
-  { id: "imageToText", label: "Image to Text",  icon: "image_search",      endpoint: { method: "POST", path: "/v1/images/understanding" } },
-  { id: "tts",         label: "Text To Speech", icon: "record_voice_over", endpoint: { method: "POST", path: "/v1/audio/speech" } },
-  { id: "stt",         label: "Speech To Text", icon: "mic",               endpoint: { method: "POST", path: "/v1/audio/transcriptions" } },
-  { id: "webSearch",   label: "Web Search",     icon: "travel_explore",    endpoint: { method: "POST", path: "/v1/search" } },
-  { id: "webFetch",    label: "Web Fetch",      icon: "language",          endpoint: { method: "POST", path: "/v1/web/fetch" } },
-  { id: "video",       label: "Video",          icon: "movie",             endpoint: { method: "POST", path: "/v1/videos/generations" } },
-  { id: "music",       label: "Music",          icon: "music_note",        endpoint: { method: "POST", path: "/v1/audio/music" } },
-  { id: "systemone",   label: "System One",     icon: "psychology",        endpoint: { method: "POST", path: "/v1/systemone" }, isNew: true },
-];
-
 export const OPENAI_COMPATIBLE_PREFIX = "openai-compatible-";
 export const ANTHROPIC_COMPATIBLE_PREFIX = "anthropic-compatible-";
-export const CUSTOM_EMBEDDING_PREFIX = "custom-embedding-";
 
 export function isOpenAICompatibleProvider(providerId) {
   return typeof providerId === "string" && providerId.startsWith(OPENAI_COMPATIBLE_PREFIX);
@@ -94,10 +76,6 @@ export function isOpenAICompatibleProvider(providerId) {
 
 export function isAnthropicCompatibleProvider(providerId) {
   return typeof providerId === "string" && providerId.startsWith(ANTHROPIC_COMPATIBLE_PREFIX);
-}
-
-export function isCustomEmbeddingProvider(providerId) {
-  return typeof providerId === "string" && providerId.startsWith(CUSTOM_EMBEDDING_PREFIX);
 }
 
 // All providers (combined)
@@ -144,18 +122,13 @@ export const ID_TO_ALIAS = Object.values(AI_PROVIDERS).reduce((acc, p) => {
   return acc;
 }, {});
 
-// Helper: Get providers by service kind (e.g. "tts", "embedding", "image")
-// Providers without serviceKinds default to ["llm"]
-export function getProvidersByKind(kind) {
+// Providers that serve the given kind. Only "llm" exists in this build; kept as a
+// stable helper for callers that still pass a kind.
+export function getProvidersByKind(kind = "llm") {
+  if (kind !== "llm") return [];
   return Object.values(AI_PROVIDERS)
-    .filter((p) => {
-      const kinds = p.serviceKinds ?? ["llm"];
-      if (!kinds.includes(kind)) return false;
-      if (p.hidden) return false;
-      if (p.hiddenKinds?.includes(kind)) return false;
-      return true;
-    })
-    .sort((a, b) => (a.priority ?? a.mediaPriority ?? 999) - (b.priority ?? b.mediaPriority ?? 999));
+    .filter((p) => !p.hidden)
+    .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
 }
 
 // Derive từ registry features flags

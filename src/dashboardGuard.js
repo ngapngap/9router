@@ -41,11 +41,6 @@ const ALWAYS_PROTECTED = [
   "/api/settings/database",
   "/api/version/shutdown",
   "/api/version/update",
-  "/api/oauth/cursor/auto-import",
-  "/api/oauth/kiro/auto-import",
-  "/api/oauth/zed/auto-import",
-  "/api/oauth/minimax-code/lease",
-  "/api/oauth/minimax-code-global/lease",
 ];
 
 // Require auth, but allow through if requireLogin is disabled
@@ -59,8 +54,6 @@ const PROTECTED_API_PATHS = [
   "/api/models",
   "/api/usage",
   "/api/oauth",
-  "/api/cloud",
-  "/api/media-providers",
   "/api/pricing",
   "/api/tags",
   "/api/cli-tools",
@@ -71,11 +64,6 @@ const PROTECTED_API_PATHS = [
 const LOCAL_ONLY_PATHS = [
   "/api/cli-tools/cowork-settings",
   "/api/mcp/",
-  "/api/oauth/cursor/auto-import",
-  "/api/oauth/kiro/auto-import",
-  "/api/oauth/zed/auto-import",
-  "/api/oauth/minimax-code/lease",
-  "/api/oauth/minimax-code-global/lease",
   "/api/auth/reset-password",
 ];
 

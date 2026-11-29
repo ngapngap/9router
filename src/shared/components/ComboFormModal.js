@@ -50,7 +50,7 @@ function ModelItem({ index, model, isFirst, isLast, onEdit, onMoveUp, onMoveDown
 }
 
 // Reusable Combo create/edit modal. forcePrefix auto-prepends to name.
-export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindFilter = null, forcePrefix = "", title }) {
+export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, forcePrefix = "", title }) {
   // Strip prefix when editing existing combo so user only edits suffix
   const initialName = combo?.name
     ? (forcePrefix && combo.name.startsWith(forcePrefix) ? combo.name.slice(forcePrefix.length) : combo.name)
@@ -178,7 +178,7 @@ export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeP
             setModels((prev) => prev.filter((m) => !vals.has(m)));
           }}
           activeProviders={activeProviders} modelAliases={modelAliases}
-          title="Add Model to Combo" kindFilter={kindFilter}
+          title="Add Model to Combo"
           addedModelValues={models} closeOnSelect={false} />
       )}
     </>
