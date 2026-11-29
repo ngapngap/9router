@@ -7,7 +7,7 @@ import {
   WENYAN_LOCALES,
   CAVEMAN_LEVELS,
   PONYTAIL_LEVELS,
-} from "../endpoint/endpointConstants";
+} from "./tokenSaverConstants";
 
 export default function TokenSaverClient() {
   const [rtkEnabled, setRtkEnabledState] = useState(true);
@@ -18,8 +18,6 @@ export default function TokenSaverClient() {
   const [customPromptEnabled, setCustomPromptEnabled] = useState(false);
   const [customPrompt, setCustomPrompt] = useState("");
   const [locale, setLocale] = useState("en");
-
-  const { copied, copy } = useCopyToClipboard();
 
   useEffect(() => {
     setLocale(getCurrentLocale());

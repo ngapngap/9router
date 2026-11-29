@@ -126,13 +126,13 @@ export const removeEnvVar = (envText, key) => {
   return envText.replace(re, "");
 };
 
-// Detect 9router by base_url containing localhost/127.0.0.1 or matching tunnel URL
+// Detect 9router by base_url containing localhost/127.0.0.1
 export const has9RouterConfig = (modelCfg) => {
   if (!modelCfg?.base_url) return false;
   return modelCfg.provider === "custom" && /localhost|127\.0\.0\.1|0\.0\.0\.0/.test(modelCfg.base_url);
 };
 
-// A block 9router wrote (provider "custom") regardless of endpoint — covers tunnel URLs,
+// A block 9router wrote (provider "custom") regardless of endpoint — covers remote URLs,
 // so reset/bulk logic can find them even when base_url is not localhost.
 export const isCustomBlock = (cfg) => cfg?.provider === "custom";
 
@@ -192,7 +192,7 @@ export const parseSttBlock = (yaml) => {
 // The stt wiring this card wrote: openai backend + the profile key reference. The api_key
 // reference is the fingerprint — a user's own OpenAI audio setup keeps their own key (or
 // none), while ours always points at the OPENAI_API_KEY line we upsert in .env. base_url
-// may be a tunnel URL, so no localhost test here (same reasoning as isCustomBlock).
+// may be a remote URL, so no localhost test here (same reasoning as isCustomBlock).
 export const is9RouterStt = (cfg) =>
   cfg?.provider === "openai" && !!cfg?.base_url && cfg?.api_key === STT_API_KEY_REF;
 

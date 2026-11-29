@@ -99,7 +99,7 @@ const buildEntry = async (name, dir, isDefault) => {
     alias: isDefault ? null : name,
     model: model?.default || null,
     baseUrl: model?.base_url || null,
-    // Local-endpoint detection only (same rule as the settings GET) — a tunnel endpoint
+    // Local-endpoint detection only (same rule as the settings GET) — a remote endpoint
     // reports false here and shows up as "other" in the UI, exactly like the default profile.
     has9Router: has9RouterConfig(model) || has9RouterConfig(delegation) || Object.values(auxiliary).some(has9RouterConfig),
   };

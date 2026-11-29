@@ -50,10 +50,6 @@ export default function GenericCliToolCard({
   activeProviders = [],
   cloudEnabled,
   initialStatus,
-  tunnelEnabled,
-  tunnelPublicUrl,
-  tailscaleEnabled,
-  tailscaleUrl,
 }) {
   const [status, setStatus] = useState(() => initialStatus || null);
   const [checking, setChecking] = useState(false);
@@ -149,7 +145,7 @@ export default function GenericCliToolCard({
   const getConfigStatus = () => {
     if (!status?.installed) return null;
     if (!status.has9Router) return "not_configured";
-    if (currentBaseUrl && matchKnownEndpoint(currentBaseUrl, { tunnelPublicUrl, tailscaleUrl })) {
+    if (currentBaseUrl && matchKnownEndpoint(currentBaseUrl)) {
       return "configured";
     }
     return "configured";
@@ -495,10 +491,6 @@ export default function GenericCliToolCard({
                     value={customBaseUrl || getEffectiveBaseUrl()}
                     onChange={setCustomBaseUrl}
                     requiresExternalUrl={tool.requiresExternalUrl}
-                    tunnelEnabled={tunnelEnabled}
-                    tunnelPublicUrl={tunnelPublicUrl}
-                    tailscaleEnabled={tailscaleEnabled}
-                    tailscaleUrl={tailscaleUrl}
                     currentUrl={currentBaseUrl}
                   />
                 </div>

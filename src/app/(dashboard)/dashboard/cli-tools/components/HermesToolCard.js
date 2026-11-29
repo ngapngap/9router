@@ -22,10 +22,6 @@ export default function HermesToolCard({
   activeProviders,
   cloudEnabled,
   initialStatus,
-  tunnelEnabled,
-  tunnelPublicUrl,
-  tailscaleEnabled,
-  tailscaleUrl,
 }) {
   const [hermesStatus, setHermesStatus] = useState(initialStatus || null);
   const [checking, setChecking] = useState(false);
@@ -56,7 +52,7 @@ export default function HermesToolCard({
     if (!hermesStatus?.installed) return null;
     const cfg = hermesStatus.settings?.model;
     if (!cfg?.base_url) return "not_configured";
-    if (matchKnownEndpoint(cfg.base_url, { tunnelPublicUrl, tailscaleUrl })) return "configured";
+    if (matchKnownEndpoint(cfg.base_url)) return "configured";
     return "other";
   };
 
@@ -64,7 +60,7 @@ export default function HermesToolCard({
 
   // Same three-state rule as the header badge, evaluated per profile from the list payload.
   const profileStatus = (p) => {
-    if (p.has9Router || (p.baseUrl && matchKnownEndpoint(p.baseUrl, { tunnelPublicUrl, tailscaleUrl }))) return "configured";
+    if (p.has9Router || (p.baseUrl && matchKnownEndpoint(p.baseUrl))) return "configured";
     if (p.baseUrl) return "other";
     return "not_configured";
   };
@@ -223,7 +219,7 @@ export default function HermesToolCard({
       const data = await res.json();
       if (res.ok) {
         // Remember the endpoint so it stays selectable next time
-        rememberEndpoint(getEffectiveBaseUrl(), { tunnelPublicUrl, tailscaleUrl });
+        rememberEndpoint(getEffectiveBaseUrl());
         setMessage({ type: "success", text: `Settings applied to ${profileLabel(activeProfile)}!` });
         checkStatus();
         fetchProfiles();
@@ -245,12 +241,12 @@ export default function HermesToolCard({
   const handleApplyAll = async () => {
     const endpoint = getEffectiveBaseUrl();
     const isKnown =
-      matchKnownEndpoint(endpoint, { tunnelPublicUrl, tailscaleUrl })
+      matchKnownEndpoint(endpoint)
       || readPresets().some((p) => (p.baseUrl || "").replace(/\/+$/, "") === endpoint.replace(/\/+$/, ""));
     if (!isKnown) {
       setMessage({
         type: "error",
-        text: `"${endpoint}" is not a 9router endpoint. Select the local, tunnel, Tailscale or a saved 9router endpoint before applying to all profiles.`,
+        text: `"${endpoint}" is not a 9router endpoint. Select the local or a saved 9router endpoint before applying to all profiles.`,
       });
       return;
     }
@@ -270,7 +266,7 @@ export default function HermesToolCard({
       });
       const data = await res.json();
       if (res.ok && data.bulk) {
-        rememberEndpoint(endpoint, { tunnelPublicUrl, tailscaleUrl });
+        rememberEndpoint(endpoint);
         const skipped = (data.results || []).filter((r) => r.status !== "updated");
         if (skipped.length === 0) {
           setMessage({ type: "success", text: `Endpoint and API key applied to ${data.updated} profile(s).` });
@@ -476,10 +472,6 @@ export default function HermesToolCard({
                     value={customBaseUrl || getEffectiveBaseUrl()}
                     onChange={setCustomBaseUrl}
                     requiresExternalUrl={tool.requiresExternalUrl}
-                    tunnelEnabled={tunnelEnabled}
-                    tunnelPublicUrl={tunnelPublicUrl}
-                    tailscaleEnabled={tailscaleEnabled}
-                    tailscaleUrl={tailscaleUrl}
                     currentUrl={currentBaseUrl}
                   />
                 </div>

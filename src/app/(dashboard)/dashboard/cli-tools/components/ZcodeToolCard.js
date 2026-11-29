@@ -20,7 +20,7 @@ const KIND_BY_FORMAT = {
   "openai-responses": "openai",
 };
 
-export default function ZcodeToolCard({ tool, isExpanded, onToggle, baseUrl, apiKeys, activeProviders, cloudEnabled, initialStatus, tunnelEnabled, tunnelPublicUrl, tailscaleEnabled, tailscaleUrl }) {
+export default function ZcodeToolCard({ tool, isExpanded, onToggle, baseUrl, apiKeys, activeProviders, cloudEnabled, initialStatus }) {
   const [status, setStatus] = useState(initialStatus || null);
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -83,7 +83,7 @@ export default function ZcodeToolCard({ tool, isExpanded, onToggle, baseUrl, api
   const getConfigStatus = () => {
     if (!status?.installed) return null;
     if (!status.has9Router) return "not_configured";
-    return matchKnownEndpoint(currentBaseUrl, { tunnelPublicUrl, tailscaleUrl }) ? "configured" : "other";
+    return matchKnownEndpoint(currentBaseUrl) ? "configured" : "other";
   };
 
   const configStatus = getConfigStatus();
@@ -121,7 +121,7 @@ export default function ZcodeToolCard({ tool, isExpanded, onToggle, baseUrl, api
       });
       const data = await res.json();
       if (res.ok) {
-        rememberEndpoint(getRootUrl(), { tunnelPublicUrl, tailscaleUrl });
+        rememberEndpoint(getRootUrl());
         setMessage({ type: "success", text: data.message || "Settings applied successfully!" });
         checkStatus();
       } else {
@@ -288,10 +288,6 @@ export default function ZcodeToolCard({ tool, isExpanded, onToggle, baseUrl, api
                     value={customBaseUrl || getRootUrl()}
                     onChange={setCustomBaseUrl}
                     requiresExternalUrl={tool.requiresExternalUrl}
-                    tunnelEnabled={tunnelEnabled}
-                    tunnelPublicUrl={tunnelPublicUrl}
-                    tailscaleEnabled={tailscaleEnabled}
-                    tailscaleUrl={tailscaleUrl}
                     currentUrl={currentBaseUrl}
                   />
                 </div>

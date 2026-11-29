@@ -257,7 +257,7 @@ describe("hermes config.yaml helpers", () => {
       expect(has9RouterConfig(null)).toBe(false);
     });
 
-    it("classifies custom-provider blocks (incl. tunnel endpoints)", () => {
+    it("classifies custom-provider blocks (incl. remote endpoints)", () => {
       expect(isCustomBlock({ provider: "custom" })).toBe(true);
       expect(isCustomBlock({ provider: "openrouter" })).toBe(false);
       expect(isCustomBlock(null)).toBe(false);
