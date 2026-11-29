@@ -27,8 +27,6 @@ const PUBLIC_API_PATHS = [
   "/api/auth/login",
   "/api/auth/logout",
   "/api/auth/status",
-  "/api/auth/oidc",
-  "/api/auth/saml",
   "/api/version",
   "/api/settings/require-login",
 ];
@@ -67,7 +65,6 @@ const PROTECTED_API_PATHS = [
   "/api/tags",
   "/api/cli-tools",
   "/api/mcp",
-  "/api/translator",
   "/api/tunnel",
 ];
 
@@ -88,9 +85,6 @@ const LOCAL_ONLY_PATHS = [
   "/api/oauth/minimax-code/lease",
   "/api/oauth/minimax-code-global/lease",
   "/api/auth/reset-password",
-  "/api/headroom/start",
-  "/api/headroom/stop",
-  "/api/headroom/proxy",
 ];
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);

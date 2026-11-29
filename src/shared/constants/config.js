@@ -37,11 +37,6 @@ export const THEME_CONFIG = {
   defaultTheme: "system", // "light" | "dark" | "system"
 };
 
-export const CONSOLE_LOG_CONFIG = {
-  maxLines: 200,
-  pollIntervalMs: 1000,
-};
-
 // Client-side store TTL: how long fetched data stays fresh before re-fetching
 export const CLIENT_STORE_TTL_MS = 60000;
 

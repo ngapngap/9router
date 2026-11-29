@@ -93,8 +93,6 @@ describe("token savers on Cursor (pre-translate RTK)", () => {
       log,
       connectionId: "test-conn",
       rtkEnabled: true,
-      headroomEnabled: true,
-      headroomUrl: "http://localhost:8787",
       cavemanEnabled: true,
       cavemanLevel: "full",
       ponytailEnabled: true,
