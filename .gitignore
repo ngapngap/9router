@@ -103,3 +103,6 @@ docs_new/
 start-dev-silent.cjs
 debug.log
 .scratch/
+
+# slim fork: local DB backups made by scripts/slim/*.cjs before touching ~/.9router
+.slim-backups/

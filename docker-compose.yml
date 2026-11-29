@@ -19,16 +19,8 @@ services:
       PORT: "20128"
       HOSTNAME: "0.0.0.0"
       NODE_ENV: production
-      HEADROOM_URL: http://headroom:8787
-    depends_on:
-      - headroom
-
-  headroom:
-    image: ghcr.io/chopratejas/headroom:latest
-    container_name: headroom
-    restart: always
-    ports:
-      - "127.0.0.1:8787:8787"
+      # Slim fork: per-request detail rows are unused — keep the DB from growing ~1.5 MB/hour.
+      OBSERVABILITY_ENABLED: "false"
 
 volumes:
   9router-data:
