@@ -1,3 +1,15 @@
+# Unreleased — slim source branch
+
+## Scope and retained runtime
+- Remove dedicated media-generation/search APIs, browser/headless and MITM stacks, SSO/tunnel/cloud-sync integrations, and unused debug/playground pages while retaining the 16 chat provider registries, dynamic OpenAI/Anthropic-compatible nodes, core translators, RTK, combos, fallback, OAuth/API-key refresh, quotas, and outbound proxy pools.
+- Remove SQL.js and use native SQLite drivers (Bun `bun:sqlite`; Node `better-sqlite3` when supported, then `node:sqlite`) with bounded concurrent startup handling; package optional `wreq-js` only when already installed, with its platform binding.
+- Restore retained-provider OAuth/refresh and proxy propagation; redact secret-bearing provider metadata and API-key usage identifiers at public response boundaries; reject inherited/prototype provider names.
+- Slim obsolete provider/UI/model-route coverage while retaining focused compatibility, security, and cleanup regressions.
+
+## Verification notes
+- Isolated Next production build and focused retained-runtime test groups passed; see [SLIM_VALIDATION.md](docs/SLIM_VALIDATION.md) for commands, results, and known limitations.
+- The exact eight-model catalog cleanup is deferred because the available usage data does not match the plan's stated observation window. No live instance was used or deployed.
+
 # v0.5.115-fork (2026-11-08)
 
 ## Fixes

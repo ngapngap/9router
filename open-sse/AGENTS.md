@@ -1,39 +1,47 @@
-# open-sse
+# open-sse — slim engine
 
-Provider-agnostic SSE engine: one OpenAI-style request → any provider (LLM chat, image, embedding, tts, stt, search), streamed back in the client's format.
+Provider-agnostic chat/coding engine for the `slim` source branch: Chat Completions, Anthropic Messages and OpenAI Responses, streaming/JSON, tool calls and vision input where upstream supports it. It is not a media-generation, audio, embedding or search service.
 
-## Request lifecycle (chat)
+## Runtime boundary
 
-`handlers/chatCore.js` → `services/model.js` `parseModel` (resolve `provider/model`) → **RTK for `cursor`** (`rtk/` compresses the source-format `tool_result` / `role:tool` in-place — its translator rewrites those shapes, so this one provider must run **before** translate) → `translator/index.js` `translateRequest` (client format → provider format) → **post-translate savers** (`rtk/` compress for every other provider, `rtk/headroom.js` proxy compress, `rtk/caveman.js` / `rtk/ponytail.js` system inject — all fail-open) → `executors/index.js` `getExecutor(provider)` → `executor.execute()` (streams upstream) → `translateResponse` (provider chunks → client format) → SSE out.
+The fixed [registry index](<providers/registry/index.js>) contains exactly 16 providers: `autoclaw`, `cerebras`, `fireworks`, `glm-cn`, `glm`, `kilocode`, `kimi`, `kiro`, `nvidia`, `ollama`, `opencode-go`, `opencode-zen`, `opencode`, `openrouter`, `workbuddy-ai`, `workbuddy`. Dynamic OpenAI-compatible (chat/responses) and Anthropic-compatible (messages) nodes are additional user-configured endpoints, not more built-in registries.
+
+Core translators, RTK, model/combo/account fallback, OAuth/API-key credentials and refresh, quota/usage and outbound proxy pools remain. Shared formats for removed providers intentionally remain reusable; a translator or client format is **not** evidence of a retained provider registry/executor.
+
+No browser/headless or MITM runtime, dedicated media/search endpoints, SSO, tunnel, cloud sync, Headroom/PXPIPE or debug/playground pages are part of slim. Optional Caveman/Ponytail prompt hooks still exist; do not describe them as removed or restore unrelated runtime features for historical tests.
+
+## Request lifecycle
+
+App-side `src/sse/` selects combo/account credentials, then [chatCore](<handlers/chatCore.js>) resolves the model, detects the source format, runs [request translation](<translator/index.js>), RTK and optional prompt hooks, dispatches through [getExecutor](<executors/index.js>), and translates the upstream stream/JSON into the client's format. [responsesHandler](<handlers/responsesHandler.js>) handles Responses-specific transport. Preserve streaming, tool IDs, thinking, usage and image inputs across both paths.
+
+RTK normally runs after translation; the shared legacy Cursor path runs it before translation because that translator changes tool-result shapes. Follow current source ordering rather than assuming all formats can be rearranged. Keep request-level `X-9Router-Token-Saver: off` behavior and never double-compress retries.
 
 ## Directory map
 
-- `config/` — ALL constants/config (no hardcode elsewhere). `providers.js`/`registry/` (provider defs), `providerModels.js` (alias→models matrix), `runtimeConfig.js` (timeouts, token limits), `*Constants.js`.
-- `translator/` — format conversion. `request/<from>-to-<to>.js`, `response/<from>-to-<to>.js`, `schema/` (enums: ROLE, CLAUDE_BLOCK…), `concerns/` (shared logic), `formats.js`+`formats/` (per-format). `index.js` is the registry/entry.
-- `executors/` — per-provider upstream call. `base.js` (BaseExecutor), one file per special provider, `index.js` map.
-- `providers/` — registry build + `capabilities.js` + `pricing.js`. Entry: `index.js` (PROVIDERS).
-- `handlers/` — per-modality cores (chat/image/embedding/tts/stt/search) + sub-provider folders. `chatCore/` has the streaming/non-streaming/sse-to-json handlers.
-- `rtk/` — request token-killer. `index.js` compresses `tool_result` content in-place (OpenAI/Claude/Kiro shapes); `filters/` per-tool compressors + `autodetect.js`; `headroom.js` external compress proxy; `caveman.js` system-prompt injector.
-- `transformer/` — `responsesTransformer.js` (Chat Completions SSE → Codex Responses API SSE), `streamToJsonConverter.js`.
-- `shared/` — cross-provider auth/identity: `clineAuth.js`, `machineId.js`, `qoder/`.
-- `services/` — `model.js`, `provider.js`, `accountFallback.js`, `combo.js`, `compact.js`, `tokenRefresh/`+`tokenRefresh.js`, `oauthCredentialManager.js`, `usage/`, `projectId.js`, `kiroModels.js`/`qoderModels.js`.
-- `utils/` — streamHandler, stream, sse, error, sessionManager, claudeCloaking, clientDetector, proxyFetch (patches global fetch), cursorProtobuf/cursorChecksum, ollamaTransform.
+- `config/` — constants, provider model aliases, runtime limits; [providers.js](<config/providers.js>) re-exports the retained runtime registry config.
+- `providers/` — registry definitions, capability/pricing helpers; [index.js](<providers/index.js>) builds `PROVIDERS`.
+- `executors/` — custom upstream protocols, [BaseExecutor](<executors/base.js>) and [DefaultExecutor](<executors/default.js>); OpenAI-compatible providers fall back to the default executor.
+- `translator/` — request/response converters, shared concerns/schema/formats, static registration [entrypoint](<translator/index.js>).
+- `handlers/` — chat and Responses cores; `handlers/chatCore/` handles streaming, non-streaming and SSE-to-JSON.
+- `rtk/` — tool-result compression, per-tool filters/autodetection and optional prompt hooks; no external Headroom compressor.
+- `transformer/` — response/stream conversions.
+- `services/` — model/provider selection, combo/account fallback, credential/refresh deduplication, usage adapters and retained model discovery.
+- `shared/`, `utils/` — protocol/auth/identity helpers, streams, errors, session management, proxy/TLS transport and shared legacy format utilities. Presence of a helper does not enable its old provider.
 
-## Conventions
+## Conventions and changes
 
-- Config-driven, DRY, camelCase. NEVER hardcode values, models, or block/role strings — use `config/` + `schema/` constants.
-- Translator pipeline pivots through OpenAI as the intermediate format. A translator registered on the exact `source:target` pair (e.g. `claude:kiro`) runs as a **direct route**, skipping the lossy double-hop.
-- Translators self-register via `register(from, to, reqFn, resFn)` as an import side-effect — new files MUST be imported in `translator/index.js`.
+- Config-driven, DRY, camelCase. Keep constants/models/role and block strings in `config/` + `translator/schema/`, not scattered literals.
+- Translation pivots through OpenAI unless an exact `source:target` pair is registered (for example `claude:kiro`). Prefer direct routes for fragile thinking, non-base64 images, tool IDs and `is_error` semantics.
+- Translators self-register with `register(from, to, reqFn, resFn)` at import time. New converters must be imported by [translator index](<translator/index.js>); reuse schema/concerns instead of duplicating parsers.
+- Prefer a dynamic compatible node for a standard custom endpoint. A new built-in provider is an explicit slim scope change: use [REGISTRY_TEMPLATE](<providers/REGISTRY_TEMPLATE.js>), update models and regenerate the static registry import list deliberately. Do not regenerate the full upstream provider set.
+- Add a specialized executor only for a non-standard upstream: subclass `BaseExecutor`, register in [executor index](<executors/index.js>); default execution handles standard compatible APIs. Keep Kiro EventStream and other binary/protobuf parsing in executors rather than lossy format bridges.
 
-## How to add
+## Native runtime and safety
 
-- **Provider**: copy `providers/REGISTRY_TEMPLATE.js` → `providers/registry/{id}.js`; add models to `config/providerModels.js`. Generic providers need no executor (DefaultExecutor handles OpenAI-compatible APIs).
-- **Executor** (only for non-standard upstream): subclass `BaseExecutor` (override `getBaseUrls`/`buildHeaders`/`buildUrl`/`execute`), register in `executors/index.js` map. `getExecutor` falls back to `DefaultExecutor` when absent.
-- **Translator**: add `request|response/<from>-to-<to>.js` calling `register(...)`, then import it in `translator/index.js`. Reuse `schema/` + `concerns/` — don't re-implement parsing.
+Root/CLI Node floor is **≥22.13.0**. SQLite uses native adapters (Bun `bun:sqlite`, or optional `better-sqlite3` → `node:sqlite`, with the Node ≥24 native-addon guard); no SQL.js fallback. Keep DB work in the app persistence layer, not this engine.
 
-## Pitfalls
+[The optional loader](<services/lazyRuntime.js>) resolves installed `wreq-js` for OpenCode TLS, or an existing operator-managed runtime directory. It **never installs/downloads packages or browsers**. Packaging must include the OS/CPU/libc-matching `@wreq-js` native binding; do not replace an installed-only loader with request-time installation or a browser fallback.
 
-- OpenAI bridge is lossy (thinking, non-base64 images, tool ids, is_error) — prefer a direct route for fragile pairs.
-- `registry/index.js` is an auto-generated static import list; regenerate it (don't hand-edit) after adding a `registry/{id}.js`. REGISTRY_TEMPLATE is excluded by design.
-- Special binary/protobuf formats (kiro EventStream, cursor protobuf, commandcode NDJSON) don't round-trip through OpenAI — handle in their executor.
-- `rtk/` + `headroom.js` mutate the request body in-place and are **fail-open**: any error returns null and leaves the body untouched — never throw out of them. RTK skips `is_error`/`status:"error"` tool results to preserve traces.
+- RTK mutates tool-result content in place and is **fail-open**: errors must not break routing. Skip `is_error`/`status:"error"` tool results to preserve traces.
+- Preserve credential/token redaction, refresh deduplication, proxy-pool behavior and SSRF safeguards. Never log auth secrets or trust arbitrary forwarded IP headers; the app's [production wrapper](<../custom-server.js>) enforces trusted-peer handling.
+- Follow [root testing/security guidance](<../CLAUDE.md>). Test retained runtime contracts with mocked upstreams and temporary databases only. Historical full-registry baselines are intentionally not portable slim gates; shared translators remain valid even when their old provider tests are out of scope. Live network, deployment and publish actions require explicit authorization.
