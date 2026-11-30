@@ -76,6 +76,14 @@ export const ERROR_RULES = [
   // the same wall. Locked for an hour and re-probed every 30 minutes by the points
   // re-check job, which clears the lock once points are granted again.
   { text: "insufficient points",      cooldownMs: POINTS_EXHAUSTED_COOLDOWN_MS, accountWide: true, pointsExhausted: true },
+  // AutoClaw's per-model free quota ("GLM-5.4 free quota used up. Subscribe to a
+  // membership") is not a rate limit either: it resets once a day, not in seconds.
+  // The default 429 backoff starts at 2s and never climbs — a success on another
+  // model of the same connection resets backoffLevel to 0, so every glm-5.4
+  // request walked the whole pool at 2s per account (1,240 429s/day measured).
+  // Lock the MODEL (not the account) for an hour; the account keeps serving
+  // other models, and one probe per hour per account replaces the thrash.
+  { text: "free quota used up",       cooldownMs: 60 * 60 * 1000 },
   { text: "request not allowed",      cooldownMs: COOLDOWN.short },
   { text: "improperly formed request", cooldownMs: COOLDOWN.long },
   { text: "rate limit",               backoff: true },
