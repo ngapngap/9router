@@ -3,9 +3,9 @@
 // Run with:  node scripts/slim/step-11-12-14-cleanup.cjs [dbPath]
 //   dbPath defaults to ~/.9router/db/data.sqlite
 //
-// Step 11: delete junk provider nodes (chatgpt2api, aiand, mmodiary, bddevlab, zyloo, tokenrouter)
-//          from providerNodes / providerConnections. providerNodes is already empty here, so this
-//          is a no-op guard; providerConnections junk is removed by provider name.
+// Step 11: delete only the five unused provider nodes (chatgpt2api, aiand, mmodiary, bddevlab, zyloo).
+//          Keep tokenrouter: the plan records six requests for that node.
+//          providerConnections junk is removed by provider name.
 // Step 12: delete junk combos (glm-5.3, kimi-k3.1-pro) — 0 traffic, models no longer exist.
 // Step 14: clear requestDetails (observability buffer; OBSERVABILITY_ENABLED=true but unused).
 //
@@ -18,7 +18,7 @@ const os = require("os");
 const { DatabaseSync } = require("node:sqlite");
 
 const DB = process.argv[2] || path.join(os.homedir(), ".9router", "db", "data.sqlite");
-const JUNK_PROVIDERS = ["chatgpt2api", "aiand", "mmodiary", "bddevlab", "zyloo", "tokenrouter"];
+const JUNK_PROVIDERS = ["chatgpt2api", "aiand", "mmodiary", "bddevlab", "zyloo"];
 const JUNK_COMBOS = ["glm-5.3", "kimi-k3.1-pro"];
 
 if (!fs.existsSync(DB)) {
