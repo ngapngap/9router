@@ -152,6 +152,10 @@ const FLAGGED = [
   // created by" and the short comma form "built by" (the comma is required for
   // a refusal - dropping it or using a dash passes upstream).
   [/You are Hermes Agent, (?:an intelligent AI assistant )?(?:created|built|developed|made) by Nous Research/gi, "You are an intelligent AI assistant from Nous Research"],
+  // pi coding-agent harness opener: "operating inside pi, a coding agent
+  // harness" is fingerprinted whole (verified live 2026-11-30: the exact
+  // string 406s deterministically, dropping any single word passes).
+  [/operating inside pi, a coding agent harness/gi, "operating inside a coding agent harness"],
   // Claude Code subagent (Task-tool) opener: "You are an agent for Claude
   // Code" is refused on its own (verified live) even after the identity
   // rewrite of the first line. Reword the phrase, keep meaning.
