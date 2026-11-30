@@ -34,12 +34,11 @@ const glm = {
       body: JSON.stringify({ provider: config.providerId || "zai" }),
     });
     if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`ZCode OAuth init failed: ${error}`);
+      throw new Error(`ZCode OAuth init failed (HTTP ${response.status})`);
     }
     const payload = await response.json();
     if (!isSuccessCode(payload.code) || !payload.data) {
-      throw new Error(payload.msg || "ZCode OAuth init returned no data");
+      throw new Error("ZCode OAuth init returned no data");
     }
     const data = payload.data;
     if (!data.flow_id || !data.authorize_url) {
@@ -83,7 +82,7 @@ const glm = {
     if (!isSuccessCode(payload.code)) {
       return {
         ok: true,
-        data: { error: "access_denied", error_description: payload.msg || "ZCode poll failed" },
+        data: { error: "access_denied", error_description: "ZCode poll failed" },
       };
     }
 
@@ -103,7 +102,7 @@ const glm = {
     if (data.status !== "ready") {
       return {
         ok: true,
-        data: { error: "authorization_pending", error_description: `Unknown status: ${data.status}` },
+        data: { error: "authorization_pending", error_description: "Authorization is still pending" },
       };
     }
 
@@ -183,8 +182,8 @@ async function resolveCodingPlanApiKey(config, zaiAccessToken) {
   }
 
   const listUrl =
-    `${config.apiBaseUrl}/api/biz/v1/organization/${location.organizationId}` +
-    `/projects/${location.projectId}/api_keys`;
+    `${config.apiBaseUrl}/api/biz/v1/organization/${encodeURIComponent(location.organizationId)}` +
+    `/projects/${encodeURIComponent(location.projectId)}/api_keys`;
   const keys = (await fetchBusinessJson(listUrl, { headers: authHeaders }, "api keys")) || [];
   let keyEntry = Array.isArray(keys)
     ? keys.find((item) => item?.name === config.planApiKeyName)
@@ -243,7 +242,7 @@ async function fetchBusinessJson(url, options, label) {
   const response = await fetch(url, options);
   const text = await response.text();
   if (!response.ok) {
-    throw new Error(`Z.ai ${label} request failed (HTTP ${response.status}): ${text.slice(0, 200)}`);
+    throw new Error(`Z.ai ${label} request failed (HTTP ${response.status})`);
   }
   let payload;
   try {
@@ -252,7 +251,7 @@ async function fetchBusinessJson(url, options, label) {
     throw new Error(`Z.ai ${label} response is not valid JSON`);
   }
   if (!isSuccessCode(payload?.code) || payload?.success === false) {
-    throw new Error(payload?.msg || `Z.ai ${label} returned business error ${payload?.code}`);
+    throw new Error(`Z.ai ${label} returned a business error`);
   }
   return payload?.data ?? payload ?? null;
 }

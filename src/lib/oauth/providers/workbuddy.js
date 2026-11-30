@@ -23,10 +23,10 @@ const workbuddy = {
       },
       body: "{}",
     });
-    if (!response.ok) throw new Error(`WorkBuddy state request failed: ${await response.text()}`);
+    if (!response.ok) throw new Error(`WorkBuddy state request failed: (HTTP ${response.status})`);
     const data = await response.json();
     if (data.code !== 0 || !data.data?.state || !data.data?.authUrl) {
-      throw new Error(`WorkBuddy state error: ${data.msg || "missing state/authUrl"}`);
+      throw new Error(`WorkBuddy state error: missing state/authUrl`);
     }
     return {
       device_code: data.data.state,
@@ -54,7 +54,7 @@ const workbuddy = {
     if (!response.ok) return { ok: false, data: { error: "request_failed" } };
     const data = await response.json();
     if (data.code === 0 && data.data?.accessToken) {
-      let uid = data.data.uid || "";
+      let uid = data.data.uid || data.data.userId || "";
       // The token response names no account: the desktop app asks the account
       // endpoint with the fresh token (plugin browserSignIn) and sends that
       // uid as X-User-Id on every chat.
@@ -83,12 +83,12 @@ const workbuddy = {
           refresh_token: data.data.refreshToken || "",
           token_type: data.data.tokenType || "Bearer",
           expires_in: data.data.expiresIn,
-          uid: data.data.uid || data.data.userId || "",
+          uid,
         },
       };
     }
     if (data.code === 11217) return { ok: true, data: { error: "authorization_pending" } };
-    return { ok: false, data: { error: data.msg || "unknown_error" } };
+    return { ok: false, data: { error: "authorization_failed" } };
   },
   refreshToken: null,
   mapTokens: (tokens) => ({

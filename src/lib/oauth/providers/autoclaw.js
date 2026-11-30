@@ -58,7 +58,7 @@ async function envelope(path, body, base, version, accessToken) {
   let parsed;
   try { parsed = text ? JSON.parse(text) : undefined; } catch { parsed = undefined; }
   if (!parsed) {
-    const err = new Error("AutoClaw non-envelope response (HTTP " + res.status + "): " + text.slice(0, 200));
+    const err = new Error("AutoClaw non-envelope response (HTTP " + res.status + ")");
     if (res.status === 401 || res.status === 403) err.signIn = "expired";
     throw err;
   }
@@ -84,11 +84,12 @@ function tokenFields(data) {
 // from the official client (a JWT whose exp/refresh ride along) signs in.
 export function validatePastedToken(token, refreshToken = "") {
   const access = bareToken(token);
-  if (!access || access.split(".").length < 2) {
+  if (!access || access.split(".").length !== 3 || !access.split(".").every((part) => /^[A-Za-z0-9_-]+$/.test(part)) || !jwtClaim(access, "exp")) {
     throw new Error("AutoClaw token must be the client's access JWT");
   }
   const refresh = bareToken(refreshToken);
   const exp = jwtClaim(access, "exp");
+  if (!Number.isFinite(exp) || exp * 1000 <= Date.now() || exp * 1000 > 8640000000000000) throw new Error("AutoClaw token is invalid or expired");
   const expiresAt = typeof exp === "number" && exp > 0 ? exp * 1000 - 10 * 60 * 1000 : Date.now() + 5 * 3600 * 1000;
   // The gateway export names the account by its email/jti claim, not sub.
   const name = jwtClaim(access, "jti") || jwtClaim(access, "sub") || "AutoClaw account";
@@ -114,13 +115,13 @@ export async function refreshAutoClawToken(refreshToken, log, isCn) {
         const t = tokenFields(r.data);
         return { accessToken: t.access, refreshToken: t.refresh || refreshToken, expiresAt: t.expiresAt };
       }
-      last = new Error("AutoClaw refresh: " + (r.msg ?? "code " + r.code));
+      last = new Error("AutoClaw refresh rejected");
       if (r.code !== 400000) break;
     } catch (e) {
       last = e;
     }
   }
-  log?.error?.("TOKEN_REFRESH", "AutoClaw token refresh failed", { error: last?.message });
+  log?.error?.("TOKEN_REFRESH", "AutoClaw token refresh failed", { error: "Provider refresh rejected" });
   return null;
 }
 

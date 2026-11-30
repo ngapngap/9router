@@ -1,6 +1,19 @@
 // Unit tests for unified thinking normalization (thinkingUnified.js).
 // Covers extract, suffix parse, and per-provider apply per MATRIX (.docs/thinking/plan.md).
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+
+vi.mock("../../open-sse/providers/index.js", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    PROVIDERS: {
+      ...actual.PROVIDERS,
+      "test-responses-gateway": {
+        transports: [{ format: "openai-responses", thinkingFormat: "openai-responses" }],
+      },
+    },
+  };
+});
 import {
   parseSuffix,
   extractThinking,
@@ -198,8 +211,8 @@ describe("applyThinking per provider format", () => {
     const out = apply("openai", "gpt-4o", { reasoning_effort: "high" }, "openai");
     expect(out.reasoning_effort).toBeUndefined();
   });
-  it("aggregator (siliconflow) GLM model → forced openai reasoning_effort", () => {
-    const out = apply("openai", "zai-org/GLM-5", { reasoning_effort: "high" }, "siliconflow");
+  it("retained aggregator GLM model → declared openai reasoning_effort", () => {
+    const out = apply("openai", "zai-org/GLM-5", { reasoning_effort: "high" }, "openrouter");
     expect(out.reasoning_effort).toBe("high");
     expect(out.enable_thinking).toBeUndefined();
   });
@@ -343,8 +356,8 @@ describe("transport-declared thinkingFormat (Responses endpoints)", () => {
     expect(out.thinking).toBeUndefined();
   });
 
-  it("muse /responses keeps the nested shape now that it is declared on the transport", () => {
-    const out = apply("openai-responses", "muse-spark-1.3", responsesBody("high"), "muse");
+  it("an explicit transport descriptor overrides a model's Chat thinking shape", () => {
+    const out = apply("openai-responses", "deepseek-v4.1-flash", responsesBody("high"), "test-responses-gateway");
     expect(out.reasoning).toEqual({ effort: "high", summary: "auto" });
     expect(out.reasoning_effort).toBeUndefined();
   });

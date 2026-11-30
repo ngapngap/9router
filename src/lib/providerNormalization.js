@@ -13,10 +13,10 @@ export function normalizeProviderId(provider) {
   if (typeof provider !== "string") return provider;
 
   const trimmed = provider.trim();
-  if (AI_PROVIDERS[trimmed]) return trimmed;
+  if (Object.prototype.hasOwnProperty.call(AI_PROVIDERS, trimmed)) return trimmed;
 
   const slug = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  if (AI_PROVIDERS[slug]) return slug;
+  if (Object.prototype.hasOwnProperty.call(AI_PROVIDERS, slug)) return slug;
 
   const providerByName = Object.values(AI_PROVIDERS).find(
     (entry) => entry.name?.toLowerCase() === trimmed.toLowerCase()

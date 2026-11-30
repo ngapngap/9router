@@ -2,7 +2,7 @@ import REGISTRY from "../providers/registry/index.js";
 // PROVIDER_MODELS now built from providers/registry (transport + models co-located)
 import { PROVIDER_MODELS } from "../providers/index.js";
 import { modelQuotaFamily, modelStrip, modelTargetFormat, modelSupportedFormats, normalizeModelId } from "../providers/models/schema.js";
-import { CODEX_REVIEW_SUFFIX, isMuseSparkModel, opencodeFamilyFormats } from "../providers/models/helpers.js";
+import { isMuseSparkModel, opencodeFamilyFormats } from "../providers/models/helpers.js";
 import { FORMATS } from "../translator/formats.js";
 export { PROVIDER_MODELS };
 
@@ -126,9 +126,6 @@ export function getModelUpstreamId(aliasOrId, modelId, clientBody = null) {
     const resolvedBase = presetSuffix ? resolvedId.slice(0, presetMatch.index).trim() : resolvedId;
     return resolvedBase + (suffix || (presetSuffix && tier ? `(${tier})` : presetSuffix));
   }
-  if (aliasOrId === "cx" && typeof baseId === "string" && baseId.endsWith(CODEX_REVIEW_SUFFIX)) {
-    return baseId.slice(0, -CODEX_REVIEW_SUFFIX.length) + suffix;
-  }
   return baseId + suffix;
 }
 
@@ -137,17 +134,12 @@ export function getModelQuotaFamily(aliasOrId, modelId) {
   return modelQuotaFamily(findModel(models, modelId, aliasOrId));
 }
 
-// OAuth short aliases — derived from registry `alias` (single source). everything else: alias = id.
-// vertex/vertex-partner keep alias=id (kept via the `|| id` fallback in consumers).
+// Provider aliases are derived from the retained registry.
 export const OAUTH_ALIASES = Object.fromEntries(
   REGISTRY.filter(r => r.alias && r.alias !== r.id).map(r => [r.id, r.alias])
 );
 
-// Derived from REGISTRY — no need to maintain manually. REGISTRY (not PROVIDERS):
-// media-only entries (elevenlabs, cartesia, inworld, ...) declare no transport, so
-// keying off PROVIDERS dropped their alias and made their registry `models`
-// unreachable — the exact same map PROVIDER_MODELS is keyed by
-// (`entry.alias || entry.id` in providers/index.js).
+// Keyed the same way PROVIDER_MODELS is built (`entry.alias || entry.id`).
 export const PROVIDER_ID_TO_ALIAS = Object.fromEntries(
   REGISTRY.map(r => [r.id, r.alias || r.id])
 );

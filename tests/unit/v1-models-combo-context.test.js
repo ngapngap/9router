@@ -40,9 +40,9 @@ async function modelsWithCombo(providerId, modelId, combos) {
 describe("/v1/models combo limits", () => {
   it.each([
     ["ocg", "opencode-go", "mimo-v2.5"],
-    ["xmtp", "xiaomi-tokenplan", "mimo-v2.5"],
-    ["ps", "poolside", "custom-model"],
-    ["ds", "deepseek", "deepseek-chat"],
+    ["ocz", "opencode-zen", "kimi-k3"],
+    ["kimi", "kimi", "kimi-k3"],
+    ["glm", "glm", "glm-5"],
   ])("uses the real provider for a %s UI-alias seat", async (uiAlias, providerId, modelId) => {
     const combo = { name: "ui-alias-combo", models: [`${uiAlias}/${modelId}`] };
     const models = await modelsWithCombo(providerId, modelId, [combo]);
@@ -69,15 +69,16 @@ describe("/v1/models combo limits", () => {
     });
   });
 
-  it("publishes Devin CLI's 200k limit for a dv combo seat", async () => {
-    const models = await modelsWithCombo("devin-cli", "gpt-5.5-high", [
-      { name: "devin-combo", models: ["dv/gpt-5.5-high"] },
+  it("publishes Kiro GPT-5.6 Sol limits for a kr combo seat", async () => {
+    const models = await modelsWithCombo("kiro", "gpt-5.6-sol", [
+      { name: "kiro-combo", models: ["kr/gpt-5.6-sol"] },
     ]);
-    const combo = models.find((model) => model.id === "devin-combo");
+    const combo = models.find((model) => model.id === "kiro-combo");
 
     expect(combo).toMatchObject({
-      context_length: 200000,
-      capabilities: { contextWindow: 200000 },
+      context_length: 272000,
+      max_completion_tokens: 128000,
+      capabilities: { contextWindow: 272000, maxOutput: 128000 },
     });
   });
 });

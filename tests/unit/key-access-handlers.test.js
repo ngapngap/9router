@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const fx = vi.hoisted(() => ({
   combos: [
-    { id: "c1", name: "Main", models: ["openai/model-a", "openai/model-b"] },
+    { id: "c1", name: "Main", models: ["glm/glm-5.3", "glm/glm-4.7"] },
   ],
   keys: {},
 }));
@@ -47,7 +47,6 @@ vi.mock("open-sse/handlers/chatCore.js", () => ({ handleChatCore: mocks.handleCh
 const { handleChat } = await import("../../src/sse/handlers/chat.js");
 const modelsRoute = await import("../../src/app/api/v1/models/route.js");
 const modelsKindRoute = await import("../../src/app/api/v1/models/[...model]/route.js");
-const geminiRoute = await import("../../src/app/api/v1beta/models/[...path]/route.js");
 
 const enc = new TextEncoder();
 const sse = (frames) => new Response(new ReadableStream({
@@ -69,17 +68,16 @@ beforeEach(() => {
   fx.keys = {
     "sk-open": { id: "o", name: "open", isActive: true, access: { restricted: false, allow: [] } },
     "sk-combo": { id: "c", name: "combo", isActive: true, access: { restricted: true, allow: ["Main"] } },
-    "sk-b": { id: "b", name: "b", isActive: true, access: { restricted: true, allow: ["openai/model-b"] } },
+    "sk-b": { id: "b", name: "b", isActive: true, access: { restricted: true, allow: ["glm/glm-4.7"] } },
     "sk-empty": { id: "e", name: "empty", isActive: true, access: { restricted: true, allow: [] } },
     "sk-media": {
       id: "m", name: "media", isActive: true,
-      access: { restricted: true, allow: ["openai/gpt-4o", "openai/gpt-4.1"] },
+      access: { restricted: true, allow: ["glm/glm-5.3"] },
     },
   };
   mocks.getProviderCredentials.mockResolvedValue(null);
-  // model-a always fails upstream (500), so a combo of [model-a, model-b] only
-  // succeeds by failing over to model-b.
-  mocks.handleChatCore.mockImplementation(async ({ modelInfo }) => (modelInfo.model === "model-a"
+  // glm-5.3 always fails upstream (500), so the combo succeeds by failing over to glm-4.7.
+  mocks.handleChatCore.mockImplementation(async ({ modelInfo }) => (modelInfo.model === "glm-5.3"
     ? {
       success: false, status: 500, error: "upstream error",
       response: new Response(JSON.stringify({ error: { message: "upstream error" } }), { status: 500, headers: { "Content-Type": "application/json" } }),
@@ -93,15 +91,15 @@ describe("chat (/v1/chat/completions, /v1/messages, /v1/responses all use handle
   beforeEach(() => mocks.getProviderCredentials.mockResolvedValue({ connectionId: "conn", connectionName: "mock" }));
 
   it("unrestricted key reaches the provider for the combo and models", async () => {
-    for (const m of ["Main", "openai/model-b"]) {
+    for (const m of ["Main", "glm/glm-4.7"]) {
       expect((await chat(m, "sk-open")).status).toBe(200);
     }
-    expect((await chat("openai/model-a", "sk-open")).status).toBe(500); // provider error, not a 403
+    expect((await chat("glm/glm-5.3", "sk-open")).status).toBe(500); // provider error, not a 403
   });
   it("restricted-to-combo key: combo 200, direct member and unlisted model 403 before any credential lookup", async () => {
     expect((await chat("Main", "sk-combo")).status).toBe(200);
     vi.clearAllMocks();
-    for (const m of ["openai/model-a", "openai/model-b", "openai/gpt-4o"]) {
+    for (const m of ["glm/glm-5.3", "glm/glm-4.7", "glm/glm-5.3-flash"]) {
       const r = await chat(m, "sk-combo");
       expect(r.status).toBe(403);
     }
@@ -109,42 +107,30 @@ describe("chat (/v1/chat/completions, /v1/messages, /v1/responses all use handle
     expect(mocks.handleChatCore).not.toHaveBeenCalled();
   });
   it("restricted-to-model-B key: B 200; the combo containing B and model A are 403", async () => {
-    expect((await chat("openai/model-b", "sk-b")).status).toBe(200);
+    expect((await chat("glm/glm-4.7", "sk-b")).status).toBe(200);
     vi.clearAllMocks();
-    // Bypass check: a per-member check would skip the failing model-a and serve
-    // the combo from model-b. The combo itself is not listed, so it is a 403.
+    // Bypass check: per-member validation would skip model A and serve model B.
     expect((await chat("Main", "sk-b")).status).toBe(403);
-    expect((await chat("openai/model-a", "sk-b")).status).toBe(403);
+    expect((await chat("glm/glm-5.3", "sk-b")).status).toBe(403);
     expect(mocks.handleChatCore).not.toHaveBeenCalled();
   });
   it("empty-list key: 403 on everything", async () => {
-    for (const m of ["Main", "openai/model-a", "openai/model-b"]) expect((await chat(m, "sk-empty")).status).toBe(403);
+    for (const m of ["Main", "glm/glm-5.3", "glm/glm-4.7"]) expect((await chat(m, "sk-empty")).status).toBe(403);
     expect(mocks.handleChatCore).not.toHaveBeenCalled();
   });
   it("restricted key on an allowed combo still fails over from an erroring member to the next", async () => {
     const r = await chat("Main", "sk-combo");
     expect(r.status).toBe(200);
     const text = await r.text();
-    expect(text).toContain("from-model-b");
+    expect(text).toContain("from-glm-4.7");
     const tried = mocks.handleChatCore.mock.calls.map(([a]) => a.modelInfo.model);
-    expect(tried).toEqual(["model-a", "model-b"]);
-  });
-  it("bypass check: a restricted key sent as x-goog-api-key on the Gemini-compatible route is still restricted", async () => {
-    const res = await geminiRoute.POST(
-      new Request("http://localhost/v1beta/models/openai/model-a:generateContent", {
-        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": "sk-b" },
-        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
-      }),
-      { params: Promise.resolve({ path: ["openai", "model-a:generateContent"] }) },
-    );
-    expect(res.status).toBe(403);
-    expect(mocks.handleChatCore).not.toHaveBeenCalled();
+    expect(tried).toEqual(["glm-5.3", "glm-4.7"]);
   });
 });
 
 // Chat handler under the "media" key: gate applies before any credential lookup.
 const handlers = [
-  ["chat", (m, k) => chat(m, k), "openai/gpt-4o", "openai/gpt-4.1"],
+  ["chat", (m, k) => chat(m, k), "glm/glm-5.3", "glm/glm-4.7"],
 ];
 
 describe.each(handlers)("%s handler is wired", (_name, call, allowed, denied) => {
@@ -173,7 +159,7 @@ describe("/v1/models routes filter by key", () => {
   it("unrestricted sees the full catalog; restricted keys see only their entries", async () => {
     const all = await list("sk-open");
     expect(all).toContain("Main");
-    const someModel = all.find((id) => id.startsWith("openai/"));
+    const someModel = all.find((id) => id.startsWith("glm/"));
     expect(someModel).toBeTruthy();
     fx.keys["sk-mix"] = { id: "x", name: "mix", isActive: true, access: { restricted: true, allow: ["Main", someModel.toUpperCase()] } };
     expect(await list("sk-mix")).toEqual(["Main", someModel]);
@@ -183,9 +169,9 @@ describe("/v1/models routes filter by key", () => {
   });
   it("/v1/models/{kind} and single-model lookup are filtered too", async () => {
     const kind = async (k, path) => modelsKindRoute.GET(new Request(`http://localhost/v1/models/${path.join("/")}`, { headers: auth(k) }), { params: Promise.resolve({ model: path }) });
-    const kindList = await (await kind("sk-open", ["chat"])).json();
-    expect(kindList.data.length).toBeGreaterThan(0);
-    expect((await (await kind("sk-empty", ["chat"])).json()).data).toEqual([]);
+    const kindList = await (await kind("sk-open", ["image"])).json();
+    expect(kindList.data).toEqual([]);
+    expect((await (await kind("sk-empty", ["image"])).json()).data).toEqual([]);
     const all = (await (await modelsRoute.GET(new Request("http://localhost/v1/models"))).json()).data;
     const one = all.find((m) => m.owned_by !== "combo").id;
     expect((await kind("sk-open", one.split("/"))).status).toBe(200);

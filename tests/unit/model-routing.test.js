@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { resolveProviderAlias, parseModel as parseCore } from "../../open-sse/services/model.js";
 
 const originalDataDir = process.env.DATA_DIR;
 
@@ -38,6 +39,14 @@ describe("model routing", () => {
     else process.env.DATA_DIR = originalDataDir;
   });
 
+  it("resolves retained aliases and leaves prototype names as strings", () => {
+    expect(resolveProviderAlias("kr")).toBe("kiro");
+    expect(resolveProviderAlias("ocg")).toBe("opencode-go");
+    expect(resolveProviderAlias("constructor")).toBe("constructor");
+    expect(resolveProviderAlias("__proto__")).toBe("__proto__");
+    expect(parseCore("constructor/model")).toMatchObject({ provider: "constructor", model: "model" });
+    expect(parseCore("__proto__/model")).toMatchObject({ provider: "__proto__", model: "model" });
+  });
   it("keeps built-in provider aliases ahead of compatible node prefixes", async () => {
     const ctx = await setupDb();
     cleanup = ctx.cleanup;
@@ -45,16 +54,16 @@ describe("model routing", () => {
     await ctx.createProviderNode({
       id: "openai-compatible-chat-test",
       type: "openai-compatible",
-      name: "Compatible CF Collision",
-      prefix: "cf",
+      name: "Compatible Kiro Alias Collision",
+      prefix: "kr",
       apiType: "chat",
       baseUrl: "https://compatible.test/v1",
     });
 
-    await expect(ctx.getModelInfo("cf/@cf/black-forest-labs/flux-2-klein-9b"))
+    await expect(ctx.getModelInfo("kr/gpt-5.6-sol"))
       .resolves.toEqual({
-        provider: "cloudflare-ai",
-        model: "@cf/black-forest-labs/flux-2-klein-9b",
+        provider: "kiro",
+        model: "gpt-5.6-sol",
       });
   });
 
@@ -71,10 +80,10 @@ describe("model routing", () => {
       baseUrl: "https://compatible.test/v1",
     });
 
-    await expect(ctx.getModelInfo("oct/gpt-image-1"))
+    await expect(ctx.getModelInfo("oct/gpt-5.6-sol"))
       .resolves.toEqual({
         provider: "openai-compatible-chat-test",
-        model: "gpt-image-1",
+        model: "gpt-5.6-sol",
       });
   });
 });

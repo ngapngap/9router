@@ -1,12 +1,17 @@
-// Cline free models (z-ai/glm-5.3-flash, deepseek-v4-flash) wrap non-stream
-// chat completions in {"success":true,"data":{...choices...}} on
-// https://api.cline.bot/api/v1/chat/completions. Both the UI model-test ping
+// Generic opt-in response envelopes remain supported without the retired Cline
+// registry/catalog integration. A synthetic provider explicitly enables the quirk. Both the UI model-test ping
 // (src/app/api/models/test/ping.js) and the proxy non-stream path
 // (open-sse/handlers/chatCore/nonStreamingHandler.js) read `choices` at the
 // top level, so enveloped choices are invisible ("Provider returned no
 // completion choices for this model"). These tests pin the unwrap behavior.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+// Test-only registry entry: do not depend on or restore a deleted provider.
+vi.mock("../../open-sse/providers/registry/index.js", () => ({ default: [{
+  id: "envelope-fixture", alias: "env", category: "apikey",
+  transport: { format: "openai", quirks: { clineEnvelope: true } }, models: [],
+}] }));
 
 // Mock the heavy Next.js-dependent imports BEFORE importing ping.js
 // (same pattern as tests/unit/ping-reasoning-models-3010.test.js).
@@ -30,7 +35,7 @@ const { handleNonStreamingResponse } = await import("../../open-sse/handlers/cha
 // asserting on it proves the unwrap ran before usage extraction.
 const { saveRequestUsage } = await import("@/lib/usageDb.js");
 
-describe("cline free-models {success,data} envelope", () => {
+describe("generic opt-in {success,data} envelope", () => {
   let fetchMock;
 
   beforeEach(() => {
@@ -55,7 +60,7 @@ describe("cline free-models {success,data} envelope", () => {
     fetchMock.mockResolvedValue(
       jsonResponse({ success: true, data: { choices: [{ message: { content: "OK" } }] } })
     );
-    const result = await pingModelByKind("cl/z-ai/glm-5.3-flash", "llm", "http://127.0.0.1:20127");
+    const result = await pingModelByKind("env/envelope-model", "llm", "http://127.0.0.1:20127");
     expect(result.ok).toBe(true);
   });
 
@@ -73,7 +78,7 @@ describe("cline free-models {success,data} envelope", () => {
         },
       })
     );
-    const result = await pingModelByKind("cl/z-ai/glm-5.3-flash", "llm", "http://127.0.0.1:20127");
+    const result = await pingModelByKind("env/envelope-model", "llm", "http://127.0.0.1:20127");
     expect(result.ok).toBe(true);
     expect(result.note).toMatch(/reasoning-only/);
   });
@@ -86,7 +91,7 @@ describe("cline free-models {success,data} envelope", () => {
       text: async () => JSON.stringify(body),
       json: async () => body,
     });
-    const result = await pingModelByKind("cl/z-ai/glm-5.3-flash", "llm", "http://127.0.0.1:20127");
+    const result = await pingModelByKind("env/envelope-model", "llm", "http://127.0.0.1:20127");
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/empty response content/);
   });
@@ -107,7 +112,7 @@ describe("cline free-models {success,data} envelope", () => {
   });
 });
 
-describe("cline free-models envelope in nonStreamingHandler", () => {
+describe("generic opt-in envelope in nonStreamingHandler", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -116,7 +121,7 @@ describe("cline free-models envelope in nonStreamingHandler", () => {
     return { logProviderResponse() {}, logConvertedResponse() {} };
   }
 
-  function callHandler(providerResponse, provider = "cline") {
+  function callHandler(providerResponse, provider = "envelope-fixture") {
     return handleNonStreamingResponse({
       providerResponse,
       provider,
@@ -203,94 +208,5 @@ describe("cline free-models envelope in nonStreamingHandler", () => {
     expect(body.success).toBe(true);
     expect(body.data.choices[0].message.content).toBe("Hi");
     expect(body.choices).toBeUndefined();
-  });
-});
-
-describe("cline /api/v1/models aggregation (resolveClineModels vs resolveClinepassModels)", () => {
-  const API_MODELS_URL = "https://api.cline.bot/api/v1/models";
-
-  const API_RESPONSE = [
-    { id: "cline-pass/deepseek-v4-flash", name: "DeepSeek V4 Flash" },
-    { id: "cline-pass/glm-5.2", name: "GLM-5.2" },
-    { id: "z-ai/glm-5.3-flash", name: "GLM-5.3 Flash" },
-    { id: "z-ai/deepseek-v4-flash", name: "DeepSeek V4 Flash (Free)" },
-  ];
-
-  let fetchMock;
-
-  beforeEach(() => {
-    fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("resolveClineModels returns all models (including free-tier)", async () => {
-    const { resolveClineModels } = await import("../../open-sse/services/clinepassModels.js");
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => API_RESPONSE,
-    });
-    const result = await resolveClineModels({ accessToken: "test-token" });
-    expect(result).not.toBeNull();
-    expect(result.models).toHaveLength(4);
-    const ids = result.models.map((m) => m.id);
-    expect(ids).toContain("cline-pass/deepseek-v4-flash");
-    expect(ids).toContain("z-ai/glm-5.3-flash");
-    expect(ids).toContain("z-ai/deepseek-v4-flash");
-  });
-
-  it("resolveClinepassModels returns only cline-pass/ models", async () => {
-    const { resolveClinepassModels } = await import("../../open-sse/services/clinepassModels.js");
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => API_RESPONSE,
-    });
-    const result = await resolveClinepassModels({ accessToken: "test-token" });
-    expect(result).not.toBeNull();
-    expect(result.models).toHaveLength(2);
-    const ids = result.models.map((m) => m.id);
-    expect(ids).toContain("cline-pass/deepseek-v4-flash");
-    expect(ids).toContain("cline-pass/glm-5.2");
-    expect(ids).not.toContain("z-ai/glm-5.3-flash");
-  });
-
-  it("resolveClineModels unwraps {success,data} envelope", async () => {
-    const { resolveClineModels } = await import("../../open-sse/services/clinepassModels.js");
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({ success: true, data: API_RESPONSE }),
-    });
-    const result = await resolveClineModels({ accessToken: "test-token" });
-    expect(result).not.toBeNull();
-    expect(result.models).toHaveLength(4);
-  });
-
-  it("resolveClineModels returns null when no token", async () => {
-    const { resolveClineModels } = await import("../../open-sse/services/clinepassModels.js");
-    const result = await resolveClineModels({});
-    expect(result).toBeNull();
-  });
-
-  it("resolveClineModels returns null on fetch error", async () => {
-    const { resolveClineModels } = await import("../../open-sse/services/clinepassModels.js");
-    fetchMock.mockRejectedValue(new Error("network error"));
-    const result = await resolveClineModels({ accessToken: "test-token" });
-    expect(result).toBeNull();
-  });
-
-  it("resolveClineModels returns {id,name} shape", async () => {
-    const { resolveClineModels } = await import("../../open-sse/services/clinepassModels.js");
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => API_RESPONSE,
-    });
-    const result = await resolveClineModels({ accessToken: "test-token" });
-    expect(result.models[0]).toHaveProperty("id");
-    expect(result.models[0]).toHaveProperty("name");
-    expect(typeof result.models[0].id).toBe("string");
-    expect(typeof result.models[0].name).toBe("string");
   });
 });

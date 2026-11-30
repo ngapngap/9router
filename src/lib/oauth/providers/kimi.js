@@ -20,8 +20,7 @@ const kimi = {
       body: new URLSearchParams({ client_id: config.clientId }),
     });
     if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`Device code request failed: ${error}`);
+      throw new Error(`Device code request failed (HTTP ${response.status})`);
     }
     const data = await response.json();
     const authorizeDeviceUrl = config.authorizeDeviceUrl || "https://www.kimi.com/code/authorize_device";
@@ -31,7 +30,7 @@ const kimi = {
       verification_uri: data.verification_uri || authorizeDeviceUrl,
       verification_uri_complete:
         data.verification_uri_complete ||
-        `${authorizeDeviceUrl}?user_code=${data.user_code}`,
+        `${authorizeDeviceUrl}?user_code=${encodeURIComponent(data.user_code)}`,
       expires_in: data.expires_in,
       interval: data.interval || 5,
       _kimiDeviceId: deviceId,

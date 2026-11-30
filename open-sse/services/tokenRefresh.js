@@ -1,48 +1,23 @@
 import { PROVIDERS } from "../config/providers.js";
-import { OAUTH_ENDPOINTS, REFRESH_LEAD_MS } from "../config/appConstants.js";
+import { REFRESH_LEAD_MS } from "../config/appConstants.js";
 import {
-  refreshXaiToken,
   refreshAccessToken,
-  refreshKimiToken,
-  refreshClineToken,
-  refreshClaudeOAuthToken,
-  refreshGoogleToken,
-  refreshCodexToken,
-  refreshKiroToken,
-  refreshIflowToken,
-  refreshGitHubToken,
-  refreshCopilotToken,
   refreshCodebuddyToken,
   refreshCodebuddyIntlToken,
   refreshAutoClawToken,
-  refreshTraeToken,
-  refreshZedToken,
-  refreshWindsurfToken,
-  refreshMiniMaxCodeToken,
-  refreshNousToken,
+  refreshKiroToken,
+  refreshKimiToken,
   classifyOAuthRefreshError,
 } from "./tokenRefresh/providers.js";
 
-// Re-export all provider refresh functions (preserves public API for all consumers)
+// Re-export the refresh functions supported by the retained provider set.
 export {
   refreshAccessToken,
-  refreshKimiToken,
-  refreshClineToken,
-  refreshClaudeOAuthToken,
-  refreshGoogleToken,
-  refreshCodexToken,
-  refreshKiroToken,
-  refreshIflowToken,
-  refreshGitHubToken,
-  refreshCopilotToken,
   refreshCodebuddyToken,
   refreshCodebuddyIntlToken,
   refreshAutoClawToken,
-  refreshTraeToken,
-  refreshZedToken,
-  refreshWindsurfToken,
-  refreshMiniMaxCodeToken,
-  refreshNousToken,
+  refreshKiroToken,
+  refreshKimiToken,
   classifyOAuthRefreshError,
 };
 
@@ -60,147 +35,42 @@ export function isUnrecoverableRefreshError(result) {
 }
 
 export function getRefreshLeadMs(provider) {
-  if (REFRESH_LEAD_MS[provider]) return REFRESH_LEAD_MS[provider];
-  // Legacy id after kimi-coding → kimi merge
-  if (provider === "kimi-coding" && REFRESH_LEAD_MS.kimi) return REFRESH_LEAD_MS.kimi;
-  return TOKEN_EXPIRY_BUFFER_MS;
+  return REFRESH_LEAD_MS[provider] || TOKEN_EXPIRY_BUFFER_MS;
 }
 
-export function parseVertexSaJson(apiKey) {
-  if (typeof apiKey !== "string") return null;
-  try {
-    const parsed = JSON.parse(apiKey);
-    if (parsed.type === "service_account" && parsed.client_email && parsed.private_key && parsed.project_id) {
-      return parsed;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-// Cache Vertex tokens keyed by service account email { token, expiresAt }
-const vertexTokenCache = new Map();
-
-export async function refreshVertexToken(saJson, log) {
-  const cacheKey = saJson.client_email;
-  const cached = vertexTokenCache.get(cacheKey);
-
-  if (cached && cached.expiresAt - Date.now() > 5 * 60 * 1000) {
-    return { accessToken: cached.token, expiresAt: cached.expiresAt };
-  }
-
-  try {
-    const { SignJWT, importPKCS8 } = await import("jose");
-    log?.debug?.("TOKEN_REFRESH", `Vertex minting token for ${saJson.client_email}`);
-    const privateKey = await importPKCS8(saJson.private_key.replace(/\\n/g, "\n"), "RS256");
-    const now = Math.floor(Date.now() / 1000);
-
-    const jwt = await new SignJWT({ scope: "https://www.googleapis.com/auth/cloud-platform" })
-      .setProtectedHeader({ alg: "RS256" })
-      .setIssuer(saJson.client_email)
-      .setAudience(OAUTH_ENDPOINTS.google.token)
-      .setIssuedAt(now)
-      .setExpirationTime(now + 3600)
-      .sign(privateKey);
-
-    const res = await fetch(OAUTH_ENDPOINTS.google.token, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-        assertion: jwt,
-      }),
-    });
-
-    if (!res.ok) {
-      const err = await res.text();
-      log?.error?.("TOKEN_REFRESH", `Vertex token mint failed: ${err}`);
-      return null;
-    }
-
-    const { access_token, expires_in } = await res.json();
-    const expiresAt = Date.now() + (expires_in ?? 3600) * 1000;
-
-    vertexTokenCache.set(cacheKey, { token: access_token, expiresAt });
-    log?.info?.("TOKEN_REFRESH", `Vertex token minted for ${saJson.client_email}`);
-
-    return { accessToken: access_token, expiresAt };
-  } catch (error) {
-    log?.error?.("TOKEN_REFRESH", `Vertex token error: ${error.message}`);
-    return null;
-  }
-}
-
-function vertexRefreshHandler(c, log) {
-  const saJson = parseVertexSaJson(c.apiKey);
-  if (!saJson) return null;
-  return refreshVertexToken(saJson, log);
-}
-
+// Retained OAuth providers with provider-specific refresh protocols.
 const REFRESH_HANDLERS = {
-  "gemini-cli": (c, log) => refreshGoogleToken(c.refreshToken, PROVIDERS["gemini-cli"].clientId, PROVIDERS["gemini-cli"].clientSecret, log),
-  antigravity: (c, log) => refreshGoogleToken(c.refreshToken, PROVIDERS.antigravity.clientId, PROVIDERS.antigravity.clientSecret, log),
-  claude: (c, log) => refreshClaudeOAuthToken(c.refreshToken, log),
-  codex: (c, log) => refreshCodexToken(c.refreshToken, log),
-  iflow: (c, log) => refreshIflowToken(c.refreshToken, log),
-  github: (c, log) => refreshGitHubToken(c.refreshToken, log),
-  kiro: (c, log) => refreshKiroToken(c.refreshToken, c.providerSpecificData, log),
-  xai: (c, log) => refreshXaiToken(c.refreshToken, log),
-  // Grok CLI shares xAI OAuth client + token endpoint (device-code tokens refresh the same way)
-  "grok-cli": (c, log) => refreshXaiToken(c.refreshToken, log),
-  gcli: (c, log) => refreshXaiToken(c.refreshToken, log),
-  "codebuddy-cn": (c, log) => refreshCodebuddyToken(c.refreshToken, log),
-  "codebuddy-intl": (c, log) => refreshCodebuddyIntlToken(c.refreshToken, log),
-  // AutoClaw: refresh token rotation across the two hosts; SMS accounts
-  // (source_id agent*) start on the CN host, Google/z.ai ones on the global.
-  // Truyền accessToken hiện tại để refresh gửi kèm `authorization` (giống
-  // desktop client thật; agent2api cũng làm vậy).
-  autoclaw: (c, log) => refreshAutoClawToken(c.refreshToken, log, false, c.accessToken),
-  workbuddy: (c, log) => refreshCodebuddyToken(c.refreshToken, log),
-  "workbuddy-ai": (c, log) => refreshCodebuddyIntlToken(c.refreshToken, log),
-  trae: (c, log) => refreshTraeToken(c.refreshToken, c, log),
-  cline: (c, log) => refreshClineToken(c.refreshToken, log),
-  // ClinePass shares Cline's WorkOS auth endpoints, so the same refresh works.
-  clinepass: (c, log) => refreshClineToken(c.refreshToken, log),
-  zed: () => refreshZedToken(),
-  windsurf: (c, log) => refreshWindsurfToken(c, log),
-  // Kimi Code OAuth (merged into id `kimi`); legacy id still routes here
-  kimi: (c, log) => refreshKimiToken(c.refreshToken, c, log),
-  "kimi-coding": (c, log) => refreshKimiToken(c.refreshToken, c, log),
-  // MiniMax Code — single-use refresh tokens; the handler dedupes by token
-  // value and classifies invalid_grant (docs/minimax-code-proxy-plan.md §2.3)
-  "minimax-code": (c, log) => refreshMiniMaxCodeToken("minimax-code", c.refreshToken, log),
-  "minimax-code-global": (c, log) => refreshMiniMaxCodeToken("minimax-code-global", c.refreshToken, log),
-  nous: (c, log) => refreshNousToken(c.refreshToken, log),
-  vertex: vertexRefreshHandler,
-  "vertex-partner": vertexRefreshHandler
+  autoclaw: (c, log, proxyOptions) => refreshAutoClawToken(c.refreshToken, log, false, c.accessToken, proxyOptions),
+  workbuddy: (c, log, proxyOptions) => refreshCodebuddyToken(c.refreshToken, log, "workbuddy", proxyOptions),
+  "workbuddy-ai": (c, log, proxyOptions) => refreshCodebuddyIntlToken(c.refreshToken, log, "workbuddy-ai", proxyOptions),
+  kiro: (c, log, proxyOptions) => refreshKiroToken(c.refreshToken, c.providerSpecificData, log, proxyOptions),
+  kimi: (c, log, proxyOptions) => refreshKimiToken(c.refreshToken, c, log, proxyOptions),
+  "kimi-coding": (c, log, proxyOptions) => refreshKimiToken(c.refreshToken, c, log, proxyOptions),
 };
 
-export async function getAccessToken(provider, credentials, log) {
+export async function getAccessToken(provider, credentials, log, proxyOptions = null) {
   if (!credentials || !credentials.refreshToken || typeof credentials.refreshToken !== "string") {
     log?.warn?.("TOKEN_REFRESH", `No valid refresh token available for provider: ${provider}`);
     return null;
   }
-  return _getAccessTokenInternal(provider, credentials, log);
+  return _getAccessTokenInternal(provider, credentials, log, proxyOptions);
 }
 
-async function _getAccessTokenInternal(provider, credentials, log) {
-  if (provider === "gemini") {
-    return refreshGoogleToken(credentials.refreshToken, PROVIDERS.gemini.clientId, PROVIDERS.gemini.clientSecret, log);
-  }
+async function _getAccessTokenInternal(provider, credentials, log, proxyOptions) {
   const handler = REFRESH_HANDLERS[provider];
   if (!handler) {
     log?.warn?.("TOKEN_REFRESH", `Unsupported provider for token refresh: ${provider}`);
     return null;
   }
-  return handler(credentials, log);
+  return handler(credentials, log, proxyOptions);
 }
 
-export async function refreshTokenByProvider(provider, credentials, log) {
-  if (!credentials.refreshToken) return null;
+export async function refreshTokenByProvider(provider, credentials, log, proxyOptions = null) {
+  if (!credentials?.refreshToken) return null;
   const handler = REFRESH_HANDLERS[provider];
-  return handler ? handler(credentials, log) : refreshAccessToken(provider, credentials.refreshToken, credentials, log);
+  return handler
+    ? handler(credentials, log, proxyOptions)
+    : refreshAccessToken(provider, credentials.refreshToken, credentials, log, proxyOptions);
 }
 
 export function formatProviderCredentials(provider, credentials, log) {
@@ -210,46 +80,12 @@ export function formatProviderCredentials(provider, credentials, log) {
     return null;
   }
 
-  switch (provider) {
-    case "gemini":
-      return {
-        apiKey: credentials.apiKey,
-        accessToken: credentials.accessToken,
-        projectId: credentials.projectId
-      };
-
-    case "claude":
-      return {
-        apiKey: credentials.apiKey,
-        accessToken: credentials.accessToken
-      };
-
-    case "codex":
-    case "iflow":
-    case "openai":
-    case "openrouter":
-    case "xai":
-    case "grok-cli":
-      return {
-        apiKey: credentials.apiKey,
-        accessToken: credentials.accessToken
-      };
-
-    case "antigravity":
-    case "gemini-cli":
-      return {
-        accessToken: credentials.accessToken,
-        refreshToken: credentials.refreshToken,
-        projectId: credentials.projectId
-      };
-
-    default:
-      return {
-        apiKey: credentials.apiKey,
-        accessToken: credentials.accessToken,
-        refreshToken: credentials.refreshToken
-      };
-  }
+  // Every provider in this build uses the default credential shape.
+  return {
+    apiKey: credentials.apiKey,
+    accessToken: credentials.accessToken,
+    refreshToken: credentials.refreshToken
+  };
 }
 
 export async function getAllAccessTokens(userInfo, log) {

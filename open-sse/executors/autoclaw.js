@@ -511,10 +511,10 @@ export class AutoClawExecutor extends AutoClawExecutorBase {
    * The current access token rides along because upstream expects the desktop
    * client's `authorization` header on the refresh call too.
    */
-  async refreshCredentials(credentials, log) {
+  async refreshCredentials(credentials, log, proxyOptions = null) {
     if (!credentials?.refreshToken) return null;
     const isCn = this.isCnAccount(credentials);
-    const next = await refreshAutoClawToken(credentials.refreshToken, log, isCn, credentials.accessToken);
+    const next = await refreshAutoClawToken(credentials.refreshToken, log, isCn, credentials.accessToken, proxyOptions);
     if (!next?.accessToken) return null;
     return {
       accessToken: next.accessToken,

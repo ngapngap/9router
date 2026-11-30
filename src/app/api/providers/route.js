@@ -7,7 +7,7 @@ import {
   getProxyPoolById,
 } from "@/models";
 import { APIKEY_PROVIDERS } from "@/shared/constants/config";
-import { AI_PROVIDERS, FREE_TIER_PROVIDERS, WEB_COOKIE_PROVIDERS, isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
+import { AI_PROVIDERS, FREE_TIER_PROVIDERS, isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { normalizeProviderId, normalizeProviderSpecificData } from "@/lib/providerNormalization";
 import { toProviderConnectionResponse } from "@/lib/providerConnectionResponse";
 
@@ -98,27 +98,24 @@ export async function POST(request) {
     const proxyPoolId = proxyPoolResult.proxyPoolId;
 
     // Validation
-    const isWebCookieProvider = !!WEB_COOKIE_PROVIDERS[provider];
-    // Dual-auth providers (e.g. codebuddy-cn, xai) live under category "oauth" but also
-    // accept an API key via authModes — they aren't in APIKEY_PROVIDERS, so allow them here.
-    const supportsApiKeyMode = !!AI_PROVIDERS[provider]?.authModes?.includes("apikey");
-    const isValidProvider = APIKEY_PROVIDERS[provider] ||
-      FREE_TIER_PROVIDERS[provider] ||
+    if (typeof provider !== "string" || !provider) {
+      return NextResponse.json({ error: "Invalid provider" }, { status: 400 });
+    }
+    // Dual-auth providers (glm) live under category "oauth" but also accept an API
+    // key via authModes — they aren't in APIKEY_PROVIDERS, so allow them here.
+    const supportsApiKeyMode = Object.prototype.hasOwnProperty.call(AI_PROVIDERS, provider) &&
+      AI_PROVIDERS[provider]?.authModes?.includes("apikey");
+    const isValidProvider = Object.prototype.hasOwnProperty.call(APIKEY_PROVIDERS, provider) ||
+      Object.prototype.hasOwnProperty.call(FREE_TIER_PROVIDERS, provider) ||
       supportsApiKeyMode ||
-      isWebCookieProvider ||
       isOpenAICompatibleProvider(provider) ||
       isAnthropicCompatibleProvider(provider);
 
-    if (!provider || !isValidProvider) {
+    if (!isValidProvider) {
       return NextResponse.json({ error: "Invalid provider" }, { status: 400 });
     }
-    // A provider may declare a providerSpecificData field that stands in for an API key — e.g.
-    // Bedrock's `profile`, where the credential lives in the local AWS config and there is no
-    // key to paste. Without this, following such a provider's own setup notice returns 400.
-    const apiKeySubstitute = AI_PROVIDERS[provider]?.apiKeyOptionalWith;
-    const hasApiKeySubstitute = !!(apiKeySubstitute && body.providerSpecificData?.[apiKeySubstitute]);
-    if (!apiKey && provider !== "ollama-local" && !hasApiKeySubstitute) {
-      return NextResponse.json({ error: `${isWebCookieProvider ? "Cookie value" : "API Key"} is required` }, { status: 400 });
+    if (!apiKey) {
+      return NextResponse.json({ error: "API Key is required" }, { status: 400 });
     }
     const connectionName = name || displayName || AI_PROVIDERS[provider]?.name;
     if (!connectionName) {
@@ -165,7 +162,7 @@ export async function POST(request) {
 
     const newConnection = await createProviderConnection({
       provider,
-      authType: isWebCookieProvider ? "cookie" : "apikey",
+      authType: "apikey",
       name: connectionName,
       apiKey: apiKey || "",
       priority: priority || 1,

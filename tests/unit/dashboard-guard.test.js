@@ -104,15 +104,15 @@ describe("dashboard guard public LLM API access", () => {
     expect(mocks.validateApiKey).not.toHaveBeenCalled();
   });
 
-  it("rejects remote beta public LLM API without API key", async () => {
-    const response = await proxy(request("/v1beta/models", { host: "router.example.com" }));
+  it("rejects remote public messages API without API key", async () => {
+    const response = await proxy(request("/v1/messages", { host: "router.example.com" }));
 
     expect(response.status).toBe(401);
     expect(response.body.error).toBe("API key required for remote API access");
   });
 
-  it("rejects remote rewritten beta public LLM API without API key", async () => {
-    const response = await proxy(request("/api/v1beta/models", { host: "router.example.com" }));
+  it("rejects remote rewritten public messages API without API key", async () => {
+    const response = await proxy(request("/api/v1/messages", { host: "router.example.com" }));
 
     expect(response.status).toBe(401);
     expect(response.body.error).toBe("API key required for remote API access");
@@ -171,7 +171,7 @@ describe("dashboard guard public LLM API access", () => {
   it("allows remote public LLM API with valid x-api-key", async () => {
     mocks.validateApiKey.mockResolvedValue(true);
 
-    const response = await proxy(request("/v1/web/fetch", {
+    const response = await proxy(request("/v1/responses", {
       host: "router.example.com",
       "x-api-key": "sk-valid",
     }));
@@ -180,10 +180,10 @@ describe("dashboard guard public LLM API access", () => {
     expect(mocks.validateApiKey).toHaveBeenCalledWith("sk-valid");
   });
 
-  it("allows remote rewritten beta public LLM API with valid API key", async () => {
+  it("allows remote rewritten public messages API with valid API key", async () => {
     mocks.validateApiKey.mockResolvedValue(true);
 
-    const response = await proxy(request("/api/v1beta/models", {
+    const response = await proxy(request("/api/v1/messages", {
       host: "router.example.com",
       "x-api-key": "sk-valid",
     }));
@@ -192,10 +192,10 @@ describe("dashboard guard public LLM API access", () => {
     expect(mocks.validateApiKey).toHaveBeenCalledWith("sk-valid");
   });
 
-  it("allows remote beta public LLM API with valid Google API key header", async () => {
+  it("allows remote public messages API with valid Google API key header", async () => {
     mocks.validateApiKey.mockResolvedValue(true);
 
-    const response = await proxy(request("/v1beta/models", {
+    const response = await proxy(request("/v1/messages", {
       host: "router.example.com",
       "x-goog-api-key": "sk-valid",
     }));
@@ -204,10 +204,10 @@ describe("dashboard guard public LLM API access", () => {
     expect(mocks.validateApiKey).toHaveBeenCalledWith("sk-valid");
   });
 
-  it("allows remote beta public LLM API with valid Google key query parameter", async () => {
+  it("allows remote public messages API with valid Google key query parameter", async () => {
     mocks.validateApiKey.mockResolvedValue(true);
 
-    const response = await proxy(request("/v1beta/models?key=sk-valid", {
+    const response = await proxy(request("/v1/messages?key=sk-valid", {
       host: "router.example.com",
     }));
 
@@ -298,7 +298,7 @@ describe("dashboard guard helpers", () => {
   });
 
   it("extracts Google API keys after x-api-key", () => {
-    const apiRequest = request("/v1beta/models?key=query-key", {
+    const apiRequest = request("/v1/messages?key=query-key", {
       "x-api-key": "header-key",
       "x-goog-api-key": "google-key",
     });

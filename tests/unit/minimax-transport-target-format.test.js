@@ -1,11 +1,21 @@
 /**
  * Multi-transport providers must keep the request body and selected endpoint on
- * the same wire format. MiniMax-M3 declares a Claude target for compatibility,
- * but an OpenAI client should use MiniMax's matching OpenAI transport without
- * an OpenAI -> Claude translation.
+ * the same wire format. A synthetic test-only model declares a Claude target,
+ * but an OpenAI client should use the matching OpenAI transport without an
+ * OpenAI -> Claude translation. No retired MiniMax registry entry is loaded.
  * Regression: https://github.com/decolua/9router/issues/3418
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../../open-sse/providers/registry/index.js", () => ({ default: [{
+  id: "multi-transport-fixture", alias: "mtf", category: "apikey",
+  transport: { format: "claude", baseUrl: "https://transport.example.test/v1/messages" },
+  transports: [
+    { format: "claude", baseUrl: "https://transport.example.test/v1/messages" },
+    { format: "openai", baseUrl: "https://transport.example.test/v1/chat/completions" },
+  ],
+  models: [{ id: "gpt-5.6-vision-fixture", targetFormat: "claude", supportedFormats: ["openai", "claude"] }],
+}] }));
 
 const {
   executeMock,
@@ -112,7 +122,7 @@ vi.mock("@/lib/usageDb.js", () => ({
 function makeOptions(body) {
   return {
     body,
-    modelInfo: { provider: "minimax-cn", model: "MiniMax-M3" },
+    modelInfo: { provider: "multi-transport-fixture", model: "gpt-5.6-vision-fixture" },
     credentials: { apiKey: "test-api-key", providerSpecificData: {} },
     clientRawRequest: {
       endpoint: "/v1/chat/completions",
@@ -124,7 +134,7 @@ function makeOptions(body) {
   };
 }
 
-describe("MiniMax-M3 multi-transport routing", () => {
+describe("gpt-5.6-vision-fixture multi-transport routing", () => {
   beforeEach(() => {
     executeMock.mockReset();
     translateRequestMock.mockClear();
@@ -134,7 +144,7 @@ describe("MiniMax-M3 multi-transport routing", () => {
         status: 200,
         headers: { "content-type": "application/json" },
       }),
-      url: "https://api.minimaxi.com/v1/chat/completions",
+      url: "https://transport.example.test/v1/chat/completions",
       headers: {},
       transformedBody: {},
     });
@@ -146,7 +156,7 @@ describe("MiniMax-M3 multi-transport routing", () => {
       image_url: { url: "data:image/png;base64,AAAB" },
     };
     const body = {
-      model: "minimax-cn/MiniMax-M3",
+      model: "multi-transport-fixture/gpt-5.6-vision-fixture",
       stream: false,
       messages: [{
         role: "user",
@@ -160,11 +170,11 @@ describe("MiniMax-M3 multi-transport routing", () => {
     expect(translateRequestMock).toHaveBeenCalledWith(
       "openai",
       "openai",
-      "MiniMax-M3",
+      "gpt-5.6-vision-fixture",
       expect.any(Object),
       false,
       expect.any(Object),
-      "minimax-cn",
+      "multi-transport-fixture",
       expect.any(Object),
       expect.anything(),
       "test-connection",

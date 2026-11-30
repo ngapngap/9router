@@ -9,7 +9,10 @@
  * actually runs the injector.
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+vi.mock("../../open-sse/utils/proxyFetch.js", () => ({ proxyAwareFetch: vi.fn() }));
+vi.mock("node-machine-id", () => ({ default: { machineIdSync: () => "synthetic-machine-id" } }));
+import { DefaultExecutor } from "../../open-sse/executors/default.js";
 import { injectReasoningContent } from "../../open-sse/utils/reasoningContentInjector.js";
 import { OpenCodeExecutor } from "../../open-sse/executors/opencode.js";
 
@@ -84,66 +87,35 @@ describe("injectReasoningContent — DeepSeek thinking round-trip", () => {
   });
 });
 
-describe("injectReasoningContent — MiniMax thinking round-trip", () => {
-  const minimaxAssistantMsg = { role: "assistant", content: "here is a response", reasoning_content: "" };
-  const minimaxAssistantWithToolCall = {
-    role: "assistant",
-    content: "",
-    tool_calls: [{ id: "call_x", type: "function", function: { name: "get_weather", arguments: "{}" } }],
-    reasoning_content: "",
-  };
+describe("injectReasoningContent — retained Kimi tool-call round-trip", () => {
+  const input = (message) => ({ provider: "kimi", model: "kimi-k3", body: bodyWith([message]) });
 
-  it("injects reasoning_content on a minimax assistant message that lacks it", () => {
-    const out = injectReasoningContent({
-      provider: "minimax",
-      model: "MiniMax-M2.7",
-      body: bodyWith([{ role: "user", content: "hi" }, minimaxAssistantMsg]),
-    });
-    const assistant = out.messages.find((m) => m.role === "assistant");
-    expect(typeof assistant.reasoning_content).toBe("string");
-    expect(assistant.reasoning_content.length).toBeGreaterThan(0);
+  it("injects a placeholder for a Kimi assistant tool call without reasoning", () => {
+    const out = injectReasoningContent(input(assistantWithToolCall));
+    expect(out.messages[0].reasoning_content).toEqual(expect.any(String));
+    expect(out.messages[0].reasoning_content.length).toBeGreaterThan(0);
   });
 
-  it("injects reasoning_content on minimax assistant message with tool_calls but no reasoning_content", () => {
-    const out = injectReasoningContent({
-      provider: "minimax",
-      model: "MiniMax-M2.7",
-      body: bodyWith([{ role: "user", content: "hi" }, minimaxAssistantWithToolCall]),
-    });
-    const assistant = out.messages.find((m) => m.role === "assistant");
-    expect(typeof assistant.reasoning_content).toBe("string");
-    expect(assistant.reasoning_content.length).toBeGreaterThan(0);
+  it("replaces empty reasoning for a Kimi tool call", () => {
+    const out = injectReasoningContent(input({ ...assistantWithToolCall, reasoning_content: "" }));
+    expect(out.messages[0].reasoning_content.length).toBeGreaterThan(0);
   });
 
-  it("applies provider-level rule for provider 'minimax-cn' (scope all)", () => {
-    const out = injectReasoningContent({
-      provider: "minimax-cn",
-      model: "MiniMax-M2.5",
-      body: bodyWith([{ role: "assistant", content: "answer" }]),
-    });
-    expect(out.messages[0].reasoning_content).toBeDefined();
+  it("does not inject into ordinary assistant text under the toolCalls scope", () => {
+    const out = injectReasoningContent(input({ role: "assistant", content: "answer" }));
+    expect(out.messages[0].reasoning_content).toBeUndefined();
   });
 
-  it("preserves an existing reasoning_content on minimax instead of overwriting", () => {
-    const original = "MiniMax chain of thought reasoning";
-    const out = injectReasoningContent({
-      provider: "minimax",
-      model: "MiniMax-M2.7",
-      body: bodyWith([{ ...minimaxAssistantMsg, reasoning_content: original }]),
-    });
+  it("preserves nonempty reasoning on a Kimi tool call", () => {
+    const original = "synthetic reasoning";
+    const out = injectReasoningContent(input({ ...assistantWithToolCall, reasoning_content: original }));
     expect(out.messages[0].reasoning_content).toBe(original);
   });
 
-  it("DefaultExecutor transformRequest runs the injector for minimax", () => {
-    const { DefaultExecutor } = require("../../open-sse/executors/default.js");
-    const executor = new DefaultExecutor("minimax");
-    const out = executor.transformRequest(
-      "MiniMax-M2.7",
-      bodyWith([{ role: "user", content: "hi" }, minimaxAssistantMsg]),
-    );
-    const assistant = out.messages.find((m) => m.role === "assistant");
-    expect(typeof assistant.reasoning_content).toBe("string");
-    expect(assistant.reasoning_content.length).toBeGreaterThan(0);
+  it("DefaultExecutor transformRequest runs the shared Kimi injector", () => {
+    const out = new DefaultExecutor("kimi").transformRequest("kimi-k3", bodyWith([assistantWithToolCall]));
+    expect(out.messages[0].reasoning_content).toEqual(expect.any(String));
+    expect(out.messages[0].reasoning_content.length).toBeGreaterThan(0);
   });
 });
 

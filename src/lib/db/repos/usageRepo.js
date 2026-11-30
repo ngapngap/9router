@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "events";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
@@ -669,6 +670,12 @@ export async function getUsageStats(period = "all") {
   }
 
   stats.totalRequests = Object.values(stats.byProvider).reduce((sum, p) => sum + (p.requests || 0), 0);
+  // Keep raw attribution keys through aggregation and the lastUsed overlay, but
+  // never expose them in REST/stream responses. Hash the full identity rather
+  // than the display mask so distinct credentials cannot collapse into a bucket.
+  stats.byApiKey = Object.fromEntries(Object.entries(stats.byApiKey).map(([key, value]) => [
+    createHash("sha256").update(key).digest("hex"), value,
+  ]));
   return stats;
 }
 

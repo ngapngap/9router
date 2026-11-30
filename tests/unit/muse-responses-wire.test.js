@@ -1,18 +1,23 @@
 /**
- * Muse Spark (Meta Model API) is served by the Responses API. A model that only
- * declares `supportedFormats: ["openai-responses"]` must still be reachable by an
- * OpenAI-format client: the transport must follow the translated body's wire
- * format, otherwise the Responses body (`input`) is POSTed to the default Chat
- * Completions URL and Meta rejects it with `unknown parameter `input``.
- *
- * Second half of the same bug: thinking for the Responses wire must be nested as
- * reasoning.effort, not the Chat-shaped top-level reasoning_effort (Meta rejects
- * `unknown parameter `reasoning_effort``).
- *
- * Repro model: muse/muse-spark-1.3-contributor(xhigh)
- * Ref: https://github.com/decolua/9router/pull/3757
+ * A Responses-only model must be reachable by an OpenAI-format client: the
+ * selected transport must follow the translated body's wire format. Responses
+ * reasoning uses nested reasoning.effort, not Chat's top-level reasoning_effort.
+ * A synthetic registry and a capability-recognized fixture model exercise both
+ * shared contracts without restoring the retired Muse integration.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Explicit test-only registry input preserves generic multi-transport selection
+// coverage without depending on the retired Muse provider or a live endpoint.
+vi.mock("../../open-sse/providers/registry/index.js", () => ({ default: [{
+  id: "responses-wire-fixture", alias: "rwf", category: "apikey",
+  transport: { format: "openai", baseUrl: "https://wire.example.test/v1/chat/completions" },
+  transports: [
+    { format: "openai", baseUrl: "https://wire.example.test/v1/chat/completions", thinkingFormat: "openai" },
+    { format: "openai-responses", baseUrl: "https://wire.example.test/v1/responses", thinkingFormat: "openai-responses" },
+  ],
+  models: [{ id: "gpt-5.6-responses-fixture", targetFormat: "openai-responses", supportedFormats: ["openai-responses"] }],
+}] }));
 
 import { getModelTargetFormat, getModelSupportedFormats, getModelUpstreamId, PROVIDER_ID_TO_ALIAS } from "../../open-sse/config/providerModels.js";
 import { resolveTransport } from "../../open-sse/services/provider.js";
@@ -35,45 +40,45 @@ function selectTransport(provider, model, sourceFormat) {
   return { targetFormat, useTransport };
 }
 
-describe("Muse Responses wire routing", () => {
+describe("Generic Responses wire routing", () => {
   it("routes an OpenAI client to the Responses transport, matching the translated body", () => {
-    const { targetFormat, useTransport } = selectTransport("muse", "muse-spark-1.3-contributor(xhigh)", FORMATS.OPENAI);
+    const { targetFormat, useTransport } = selectTransport("responses-wire-fixture", "gpt-5.6-responses-fixture(xhigh)", FORMATS.OPENAI);
     expect(targetFormat).toBe(FORMATS.OPENAI_RESPONSES);
     expect(useTransport?.format).toBe(FORMATS.OPENAI_RESPONSES);
-    expect(useTransport?.baseUrl).toBe("https://api.meta.ai/v1/responses");
+    expect(useTransport?.baseUrl).toBe("https://wire.example.test/v1/responses");
   });
 
   it("keeps the upstream id after stripping only the thinking suffix", () => {
-    expect(getModelTargetFormat("muse", "muse-spark-1.3-contributor(xhigh)")).toBe(FORMATS.OPENAI_RESPONSES);
-    expect(getModelSupportedFormats("muse", "muse-spark-1.3-contributor(xhigh)")).toEqual([FORMATS.OPENAI_RESPONSES]);
-    expect(getModelUpstreamId("muse", "muse-spark-1.3-contributor(xhigh)")).toBe("muse-spark-1.3-contributor(xhigh)");
+    expect(getModelTargetFormat("rwf", "gpt-5.6-responses-fixture(xhigh)")).toBe(FORMATS.OPENAI_RESPONSES);
+    expect(getModelSupportedFormats("rwf", "gpt-5.6-responses-fixture(xhigh)")).toEqual([FORMATS.OPENAI_RESPONSES]);
+    expect(getModelUpstreamId("rwf", "gpt-5.6-responses-fixture(xhigh)")).toBe("gpt-5.6-responses-fixture(xhigh)");
   });
 
   it("lets a native Responses client stay on the Responses transport", () => {
-    const { targetFormat, useTransport } = selectTransport("muse", "muse-spark-1.3-contributor(xhigh)", FORMATS.OPENAI_RESPONSES);
+    const { targetFormat, useTransport } = selectTransport("responses-wire-fixture", "gpt-5.6-responses-fixture(xhigh)", FORMATS.OPENAI_RESPONSES);
     expect(targetFormat).toBe(FORMATS.OPENAI_RESPONSES);
-    expect(useTransport?.baseUrl).toBe("https://api.meta.ai/v1/responses");
+    expect(useTransport?.baseUrl).toBe("https://wire.example.test/v1/responses");
   });
 });
 
-describe("Muse Responses thinking wire shape", () => {
+describe("Generic Responses thinking wire shape", () => {
   it("writes reasoning.effort (not top-level reasoning_effort) for the Responses wire", () => {
     const body = { input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }] };
-    applyThinking(FORMATS.OPENAI_RESPONSES, "muse-spark-1.3-contributor(xhigh)", body, "muse", { mode: "level", level: "xhigh" });
+    applyThinking(FORMATS.OPENAI_RESPONSES, "gpt-5.6-responses-fixture(xhigh)", body, "responses-wire-fixture", { mode: "level", level: "xhigh" });
     expect(body.reasoning).toEqual({ effort: "xhigh", summary: "auto" });
     expect(body.reasoning_effort).toBeUndefined();
   });
 
   it("clamps max to xhigh for the Responses wire", () => {
     const body = { input: [] };
-    applyThinking(FORMATS.OPENAI_RESPONSES, "muse-spark-1.3", body, "muse", { mode: "level", level: "max" });
+    applyThinking(FORMATS.OPENAI_RESPONSES, "gpt-5.6-responses-fixture", body, "responses-wire-fixture", { mode: "level", level: "max" });
     expect(body.reasoning).toEqual({ effort: "xhigh", summary: "auto" });
     expect(body.reasoning_effort).toBeUndefined();
   });
 
   it("keeps Chat Completions clients on the Chat wire (top-level reasoning_effort)", () => {
     const body = { messages: [{ role: "user", content: "hi" }] };
-    applyThinking(FORMATS.OPENAI, "muse-spark-1.3", body, "muse", { mode: "level", level: "high" });
+    applyThinking(FORMATS.OPENAI, "gpt-5.6-responses-fixture", body, "responses-wire-fixture", { mode: "level", level: "high" });
     expect(body.reasoning_effort).toBe("high");
     expect(body.reasoning).toBeUndefined();
   });

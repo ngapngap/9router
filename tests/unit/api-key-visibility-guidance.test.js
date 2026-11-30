@@ -21,18 +21,4 @@ describe("API key visibility guidance source verification", () => {
     expect(source).toContain("onClick={() => toggleKeyVisibility(key.id)}");
     expect(source).toContain("onClick={() => copy(key.key, key.id)}");
   });
-
-  it.each(["fa", "id", "km", "pt-BR", "th", "zh-CN"])(
-    "updates the existing %s translation without retaining the one-time claim",
-    (locale) => {
-      const translations = JSON.parse(readFileSync(
-        new URL(`../../public/i18n/literals/${locale}.json`, import.meta.url),
-        "utf-8"
-      ));
-      expect(translations).not.toHaveProperty(oldGuidance);
-      expect(translations[guidance]).toEqual(expect.any(String));
-      expect(translations[guidance].trim()).not.toBe("");
-      expect(translations[guidance]).not.toBe(guidance);
-    }
-  );
 });

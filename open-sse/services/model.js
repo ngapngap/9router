@@ -25,7 +25,9 @@ const BUILTIN_MODEL_ALIASES = {
  * Resolve provider alias to provider ID
  */
 export function resolveProviderAlias(aliasOrId) {
-  return ALIAS_TO_PROVIDER_ID[aliasOrId] || aliasOrId;
+  return Object.prototype.hasOwnProperty.call(ALIAS_TO_PROVIDER_ID, aliasOrId)
+    ? ALIAS_TO_PROVIDER_ID[aliasOrId]
+    : aliasOrId;
 }
 
 /**

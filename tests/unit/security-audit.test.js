@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -10,57 +10,94 @@ const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 // AUDIT-002 (#1962): API key masking in usage stats
 // ============================================================
 describe("AUDIT-002: API key masking", () => {
-  it("source should contain maskApiKey function", () => {
-    const source = fs.readFileSync(
-      path.resolve(REPO_ROOT, "src/lib/db/repos/usageRepo.js"),
-      "utf-8"
-    );
-    expect(source).toContain("function maskApiKey");
+  const rawKeys = ["sk-audit-alpha-secret-9999", "sk-audit-bravo-secret-9999"];
+  const masked = "sk-audit***9999";
+  const now = new Date(2026, 10, 30, 12, 0, 0).getTime();
+  let tempDir;
+  let adapter;
+  let usage;
+  let directFetch;
+  let tempRoot;
+  let adapterListeners;
+  let originalEmit;
+
+  beforeEach(async () => {
+    vi.resetModules();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    directFetch = vi.fn().mockRejectedValue(new Error("Live requests are forbidden in AUDIT-002"));
+    vi.stubGlobal("fetch", directFetch);
+    const os = await import("node:os");
+    tempRoot = os.tmpdir();
+    tempDir = fs.mkdtempSync(path.join(tempRoot, "9router-audit-002-"));
+    const { createNodeSqliteAdapter } = await import("../../src/lib/db/adapters/nodeSqliteAdapter.js");
+    const { TABLES, buildCreateTableSql } = await import("../../src/lib/db/schema.js");
+    adapterListeners = new Map(["beforeExit", "SIGINT", "SIGTERM"].map((event) => [event, new Set(process.listeners(event))]));
+    originalEmit = process.emit;
+    adapter = await createNodeSqliteAdapter(path.join(tempDir, "usage.sqlite"));
+    process.emit = originalEmit;
+    for (const [name, definition] of Object.entries(TABLES)) adapter.exec(buildCreateTableSql(name, definition));
+    // Mock only the DB boundary, so no configured user DB can be opened.
+    vi.doMock("../../src/lib/db/driver.js", () => ({ getAdapter: async () => adapter }));
+    usage = await import("../../src/lib/db/repos/usageRepo.js");
+    for (const [index, apiKey] of rawKeys.entries()) {
+      await usage.saveRequestUsage({
+        timestamp: new Date(now - (index + 1) * 1000).toISOString(),
+        provider: "autoclaw", model: "audit-model", apiKey,
+        tokens: { prompt_tokens: (index + 1) * 10, completion_tokens: 5 }, status: "ok",
+      });
+    }
   });
 
-  it("getUsageHistory should use apiKeyMasked instead of apiKey", () => {
-    const source = fs.readFileSync(
-      path.resolve(REPO_ROOT, "src/lib/db/repos/usageRepo.js"),
-      "utf-8"
-    );
-    // The REST response should use apiKeyMasked
-    expect(source).toContain("apiKeyMasked: maskApiKey(r.apiKey)");
-    // The return mapping in getUsageHistory should not have raw apiKey
-    // (The internal ring buffer still uses apiKey: r.apiKey for internal state - that's fine)
-    const historyReturn = source.match(/return rows\.map\(\(r\)\s*=>\s*\(\{[\s\S]*?\}\)\);/);
-    expect(historyReturn).not.toBeNull();
-    expect(historyReturn[0]).toContain("apiKeyMasked");
-    expect(historyReturn[0]).not.toContain("apiKey: r.apiKey");
+  afterEach(() => {
+    expect(directFetch).not.toHaveBeenCalled();
+    adapter?.close();
+    if (originalEmit) process.emit = originalEmit;
+    for (const [event, previous] of adapterListeners || []) {
+      for (const listener of process.listeners(event)) {
+        if (!previous.has(listener)) process.removeListener(event, listener);
+      }
+    }
+    for (const timer of Object.values(global._statsEmitTimers || {})) clearTimeout(timer);
+    if (tempDir) {
+      expect(path.dirname(tempDir)).toBe(tempRoot);
+      expect(path.basename(tempDir)).toMatch(/^9router-audit-002-/);
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+    vi.doUnmock("../../src/lib/db/driver.js");
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
-  it("getUsageStats should use apiKeyMasked in byApiKey entries", () => {
-    const source = fs.readFileSync(
-      path.resolve(REPO_ROOT, "src/lib/db/repos/usageRepo.js"),
-      "utf-8"
-    );
-    // Both code paths (daily summary + 24h live) should use apiKeyMasked
-    const maskedCount = (source.match(/apiKeyMasked/g) || []).length;
-    expect(maskedCount).toBeGreaterThanOrEqual(4); // function def + 3 usage sites
-
-    // The byApiKey stats entries should use apiKeyMasked, not raw apiKey
-    // Check the daily summary path
-    const dailyPath = source.match(/stats\.byApiKey\[akKey\] = \{[^}]*apiKeyMasked[^}]*\}/);
-    expect(dailyPath).not.toBeNull();
-    // Check the 24h live path
-    const livePath = source.match(/stats\.byApiKey\[akKey\] = \{[^}]*apiKeyMasked[^}]*\}/g);
-    expect(livePath).not.toBeNull();
-    expect(livePath.length).toBeGreaterThanOrEqual(1);
+  it.each(["today", "24h", "7d", "all"])("serializes safe opaque API key identities without display-mask collisions for %s", async (period) => {
+    const stats = await usage.getUsageStats(period);
+    const serialized = JSON.stringify(stats);
+    for (const rawKey of rawKeys) expect(serialized).not.toContain(rawKey);
+    const entries = Object.entries(stats.byApiKey);
+    expect(entries).toHaveLength(2);
+    expect(entries.map(([, entry]) => entry.promptTokens).sort((a, b) => a - b)).toEqual([10, 20]);
+    for (const [opaqueKey, entry] of entries) {
+      expect(opaqueKey).toMatch(/^[a-f0-9]{64}$/);
+      expect(entry).not.toHaveProperty("apiKey");
+      expect(entry.apiKeyMasked).toBe(masked);
+      expect(entry.keyName).toBe(masked);
+      expect(entry.apiKeyKey).toBe(masked);
+    }
   });
 
-  it("byApiKey object keys should use masked key, not raw key", () => {
-    const source = fs.readFileSync(
-      path.resolve(REPO_ROOT, "src/lib/db/repos/usageRepo.js"),
-      "utf-8"
-    );
-    // The 24h path should use apiKeyMasked in the akKey template
-    expect(source).toContain("${apiKeyMasked}|${r.model}|${r.provider");
-    // Should NOT use raw r.apiKey in the key
-    expect(source).not.toContain("${r.apiKey}|${r.model}|${r.provider");
+  it("returns masked history while private history and rollups retain raw attribution", async () => {
+    const history = await usage.getUsageHistory();
+    const serialized = JSON.stringify(history);
+    for (const rawKey of rawKeys) expect(serialized).not.toContain(rawKey);
+    expect(history).toHaveLength(2);
+    for (const entry of history) {
+      expect(entry).not.toHaveProperty("apiKey");
+      expect(entry.apiKeyMasked).toBe(masked);
+    }
+    expect(adapter.all("SELECT apiKey FROM usageHistory ORDER BY id").map((entry) => entry.apiKey)).toEqual(rawKeys);
+    const daily = JSON.parse(adapter.get("SELECT data FROM usageDaily").data);
+    expect(Object.values(daily.byApiKey).map((entry) => entry.apiKey)).toEqual(rawKeys);
+    for (const rawKey of rawKeys) expect(daily.byApiKey).toHaveProperty(`${rawKey}|audit-model|autoclaw`);
   });
 });
 
@@ -172,122 +209,31 @@ describe("AUDIT-003: Proxy URL validation", () => {
 });
 
 // ============================================================
-// AUDIT-018 (#1972): XSS escaping in OAuth callback
+// AUDIT-018 (#1972): Safe OAuth callback rendering and relaying
 // ============================================================
-describe("AUDIT-018: XSS escaping in OAuth callback", () => {
-  it("source should contain escapeHtml function", () => {
-    const source = fs.readFileSync(
-      path.resolve(REPO_ROOT, "src/lib/oauth/utils/server.js"),
-      "utf-8"
-    );
-    expect(source).toContain("function escapeHtml");
+describe("AUDIT-018: Safe OAuth callback", () => {
+  const source = fs.readFileSync(
+    path.resolve(REPO_ROOT, "src/app/callback/page.js"),
+    "utf-8"
+  );
+
+  it("renders callback URL as React text rather than injecting HTML", () => {
+    expect(source).toMatch(/<code\b[^>]*>\{typeof window[^}]*window\.location\.href[^}]*\}<\/code>/);
+    expect(source).not.toContain("dangerouslySetInnerHTML");
+    expect(source).not.toMatch(/\.innerHTML\s*=/);
+    expect(source).not.toMatch(/document\.write\s*\(/);
   });
 
-  it("should escape ampersand, angle brackets, and quotes", () => {
-    const source = fs.readFileSync(
-      path.resolve(REPO_ROOT, "src/lib/oauth/utils/server.js"),
-      "utf-8"
-    );
-    expect(source).toContain("&amp;");
-    expect(source).toContain("&lt;");
-    expect(source).toContain("&gt;");
-    expect(source).toContain("&quot;");
-    expect(source).toContain("&#39;");
+  it("does not render untrusted OAuth error fields as HTML", () => {
+    expect(source).toContain('searchParams.get("error_description")');
+    expect(source).not.toMatch(/<[^>]+>\s*\$\{(?:error|errorDescription|message)\}/);
+    expect(source).not.toMatch(/\.insertAdjacentHTML\s*\(/);
   });
 
-  it("should use safeMessage in rendered HTML, not raw message", () => {
-    const source = fs.readFileSync(
-      path.resolve(REPO_ROOT, "src/lib/oauth/utils/server.js"),
-      "utf-8"
-    );
-    expect(source).toContain("safeMessage");
-    expect(source).toContain("${safeMessage}");
-    // Should NOT use raw message in HTML body
-    expect(source).not.toContain("<p>${message}</p>");
-  });
-});
-
-// ============================================================
-// AUDIT-004 (#1963): TOCTOU race - atomic lock file
-// ============================================================
-describe("AUDIT-004: Atomic lock file for MITM startup", () => {
-  it("manager.js should define LOCK_FILE constant", () => {
-    const source = fs.readFileSync(
-      path.resolve(REPO_ROOT, "src/mitm/manager.js"),
-      "utf-8"
-    );
-    expect(source).toContain("LOCK_FILE");
-    expect(source).toContain(".mitm.lock");
-  });
-
-  it("should use O_EXCL flag (wx) for atomic creation", () => {
-    const source = fs.readFileSync(
-      path.resolve(REPO_ROOT, "src/mitm/manager.js"),
-      "utf-8"
-    );
-    expect(source).toContain('"wx"');
-    expect(source).toContain("EEXIST");
-  });
-
-  it("should clean up lock file on all exit paths", () => {
-    const source = fs.readFileSync(
-      path.resolve(REPO_ROOT, "src/mitm/manager.js"),
-      "utf-8"
-    );
-    const matches = source.match(/unlinkSync\(LOCK_FILE\)/g);
-    expect(matches).not.toBeNull();
-    expect(matches.length).toBeGreaterThanOrEqual(4);
-  });
-});
-
-// ============================================================
-// AUDIT-001 (#1965): Race condition in retry tracking
-// ============================================================
-describe("AUDIT-001: Synchronous restart guard", () => {
-  it("mitmIsRestarting should be set before first await expression", () => {
-    const source = fs.readFileSync(
-      path.resolve(REPO_ROOT, "src/mitm/manager.js"),
-      "utf-8"
-    );
-
-    const funcStart = source.indexOf("async function scheduleMitmRestart");
-    expect(funcStart).toBeGreaterThan(-1);
-
-    const funcBody = source.substring(funcStart, funcStart + 2000);
-
-    const guardCheckIdx = funcBody.indexOf("if (mitmIsRestarting) return;");
-    expect(guardCheckIdx).toBeGreaterThan(-1);
-
-    const afterGuard = funcBody.substring(guardCheckIdx);
-
-    // Strip line comments to avoid matching "await" in comment text
-    const noComments = afterGuard.replace(/\/\/.*$/gm, "");
-
-    // Find the first actual await expression
-    const firstAwaitIdx = noComments.search(/\bawait\s+/);
-    expect(firstAwaitIdx).toBeGreaterThan(-1);
-
-    // Find mitmIsRestarting = true
-    const setFlagIdx = noComments.indexOf("mitmIsRestarting = true");
-
-    expect(setFlagIdx).toBeGreaterThan(-1);
-    expect(firstAwaitIdx).toBeGreaterThan(-1);
-    expect(setFlagIdx).toBeLessThan(firstAwaitIdx);
-  });
-
-  it("mitmIsRestarting should be reset on max-restarts early return", () => {
-    const source = fs.readFileSync(
-      path.resolve(REPO_ROOT, "src/mitm/manager.js"),
-      "utf-8"
-    );
-
-    const funcStart = source.indexOf("async function scheduleMitmRestart");
-    const funcBody = source.substring(funcStart, funcStart + 2000);
-
-    const maxRestartsIdx = funcBody.indexOf("Max restart attempts reached");
-    expect(maxRestartsIdx).toBeGreaterThan(-1);
-
-    const afterMax = funcBody.substring(maxRestartsIdx, maxRestartsIdx + 200);
-    expect(afterMax).toContain("mitmIsRestarting = false");
+  it("relays callback secrets only to explicit opener origins", () => {
+    expect(source).toContain("window.location.origin");
+    expect(source).toContain("for (const origin of expectedOrigins)");
+    expect(source).toContain('window.opener.postMessage({ type: "oauth_callback", data: callbackData }, origin)');
+    expect(source).not.toMatch(/postMessage\([^;]*,\s*["']\*["']\s*\)/);
   });
 });

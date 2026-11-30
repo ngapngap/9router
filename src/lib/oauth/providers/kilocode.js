@@ -12,8 +12,7 @@ const kilocode = {
       if (response.status === 429) {
         throw new Error("Too many pending authorization requests. Please try again later.");
       }
-      const error = await response.text();
-      throw new Error(`Device auth initiation failed: ${error}`);
+      throw new Error(`Device auth initiation failed (HTTP ${response.status})`);
     }
     const data = await response.json();
     return {
@@ -26,7 +25,7 @@ const kilocode = {
     };
   },
   pollToken: async (config, deviceCode) => {
-    const response = await fetch(`${config.pollUrlBase}/${deviceCode}`);
+    const response = await fetch(`${config.pollUrlBase}/${encodeURIComponent(deviceCode)}`);
     if (response.status === 202) return { ok: false, data: { error: "authorization_pending" } };
     if (response.status === 403) return { ok: false, data: { error: "access_denied", error_description: "Authorization denied by user" } };
     if (response.status === 410) return { ok: false, data: { error: "expired_token", error_description: "Authorization code expired" } };

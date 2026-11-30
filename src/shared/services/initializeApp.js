@@ -1,4 +1,4 @@
-import { cleanupProviderConnections, getSettings } from "@/lib/localDb";
+import { cleanupProviderConnections } from "@/lib/localDb";
 import { killAllBridges } from "@/lib/mcp/stdioSseBridge";
 
 process.setMaxListeners(20);
@@ -33,15 +33,7 @@ export async function initializeApp() {
 
 async function runHeavyStartup() {
   await cleanupProviderConnections();
-  const settings = await getSettings();
-
-  if (hasQuotaAutoPingEnabled(settings)) {
-    import("@/shared/services/quotaAutoPing")
-      .then(({ startQuotaAutoPing }) => startQuotaAutoPing())
-      .catch((e) => console.log("[AutoPing] scheduler start failed:", e.message));
-  }
-
-  // Proactive OAuth token refresh (e.g. grok-cli ~6h TTL). Module is idempotent
+  // Proactive OAuth token refresh. Module is idempotent
   // and also started from custom-server.js when that entry is used.
   import("@/sse/services/backgroundTokenRefresh.js")
     .then(({ startBackgroundTokenRefresh }) => startBackgroundTokenRefresh())
@@ -52,15 +44,6 @@ async function runHeavyStartup() {
   import("@/sse/services/pointsRecheck.js")
     .then(({ startPointsRecheck }) => startPointsRecheck())
     .catch((e) => console.log("[PointsRecheck] scheduler start failed:", e.message));
-}
-
-// Cheap local check: keeps the scheduler module (and its provider graph) unloaded
-// when nothing opted in. An enabled schedule counts on its own.
-function hasQuotaAutoPingEnabled(settings) {
-  return [settings?.claudeAutoPing, settings?.codexAutoPing].some((config) => (
-    Object.values(config?.connections || {}).some(Boolean)
-    || Object.values(config?.schedules || {}).some((schedule) => schedule?.enabled === true)
-  ));
 }
 
 export default initializeApp;

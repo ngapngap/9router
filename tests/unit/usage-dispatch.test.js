@@ -13,10 +13,8 @@ vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
 
 const load = () => import("../../open-sse/services/usage.js");
 const SUPPORTED = [
-  "github", "gemini-cli", "antigravity", "claude", "codex", "kiro",
-  "qoder", "qoder-cn", "iflow", "ollama", "glm", "glm-cn",
-  "minimax", "minimax-cn", "vercel-ai-gateway", "grok-cli", "kimi",
-  "deepseek", "opencode-go", "zed", "commandcode",
+  "glm", "glm-cn", "workbuddy", "workbuddy-ai", "autoclaw", "kiro",
+  "kimi", "kimi-coding", "opencode-go", "opencode-zen", "ollama",
 ];
 
 // The first case imports the usage-provider graph, which exceeds the 5s default under

@@ -15,7 +15,22 @@
  *   whitelist and prepareClaudeRequest honours it.
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+
+// The whitelist is a generic gateway contract; keep it covered by an explicit
+// test descriptor rather than restoring a retired provider transport.
+vi.mock("../../open-sse/providers/index.js", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    PROVIDERS: {
+      ...actual.PROVIDERS,
+      "test-whitelist-gateway": {
+        quirks: { claudeSupportedToolTypes: ["web_search_20250305", "web_search_20260209"] },
+      },
+    },
+  };
+});
 import { prepareClaudeRequest } from "../../open-sse/translator/formats/claude.js";
 import { PROVIDERS } from "../../open-sse/providers/index.js";
 
@@ -28,11 +43,11 @@ function makeBody(tools) {
   };
 }
 
-describe("prepareClaudeRequest — provider: deepseek", () => {
+describe("prepareClaudeRequest — explicit whitelist gateway", () => {
   it("declares the supportedTypes quirk on the provider transport", () => {
-    expect(PROVIDERS.deepseek).toBeDefined();
-    expect(PROVIDERS.deepseek.quirks).toBeDefined();
-    expect(PROVIDERS.deepseek.quirks.claudeSupportedToolTypes).toEqual([
+    expect(PROVIDERS["test-whitelist-gateway"]).toBeDefined();
+    expect(PROVIDERS["test-whitelist-gateway"].quirks).toBeDefined();
+    expect(PROVIDERS["test-whitelist-gateway"].quirks.claudeSupportedToolTypes).toEqual([
       "web_search_20250305",
       "web_search_20260209",
     ]);
@@ -45,7 +60,7 @@ describe("prepareClaudeRequest — provider: deepseek", () => {
       { type: "custom", name: "Glob", input_schema: { type: "object" } },
     ]);
 
-    const out = prepareClaudeRequest(body, "deepseek");
+    const out = prepareClaudeRequest(body, "test-whitelist-gateway");
 
     expect(out.tools).toBeUndefined();
     expect(out.tool_choice).toBeUndefined();
@@ -57,7 +72,7 @@ describe("prepareClaudeRequest — provider: deepseek", () => {
         { type: "web_search_20250305", name: "web_search" },
         { type: "web_search_20260209", name: "web_search" },
       ]),
-      "deepseek"
+      "test-whitelist-gateway"
     );
 
     expect(Array.isArray(out.tools)).toBe(true);
@@ -72,7 +87,7 @@ describe("prepareClaudeRequest — provider: deepseek", () => {
     // its discriminator field with the same unknown-variant error.
     const out = prepareClaudeRequest(
       makeBody([{ type: "web_search_20250305", name: "web_search" }]),
-      "deepseek"
+      "test-whitelist-gateway"
     );
 
     expect(out.tools[0].type).toBe("web_search_20250305");
@@ -85,7 +100,7 @@ describe("prepareClaudeRequest — provider: deepseek", () => {
         { type: "custom", name: "Bash", input_schema: { type: "object" } },
         { type: "web_search_20250305", name: "web_search" },
       ]),
-      "deepseek"
+      "test-whitelist-gateway"
     );
 
     expect(Array.isArray(out.tools)).toBe(true);
@@ -95,14 +110,14 @@ describe("prepareClaudeRequest — provider: deepseek", () => {
   });
 
   it("survives when body has no tools", () => {
-    const out = prepareClaudeRequest(makeBody(undefined), "deepseek");
+    const out = prepareClaudeRequest(makeBody(undefined), "test-whitelist-gateway");
     expect(out.tools).toBeUndefined();
   });
 
   it("rejects future / unknown tool types instead of forwarding them", () => {
     const out = prepareClaudeRequest(
       makeBody([{ type: "future_tool_2099", name: "x" }]),
-      "deepseek"
+      "test-whitelist-gateway"
     );
     expect(out.tools).toBeUndefined();
   });
@@ -113,19 +128,10 @@ describe("prepareClaudeRequest — backward compat: providers without the quirk"
   // NOT been migrated to the new quirk. This protects GLM / Kimi / future
   // Anthropic-compatible providers from unintended changes.
   it("keeps prior behaviour (drop custom + web_search_*, normalize no-type tools)", () => {
-    const candidate = Object.entries(PROVIDERS).find(
-      ([id, p]) =>
-        id !== "claude" &&
-        p?.transports?.some(t => t.format === "claude") &&
-        !p?.quirks?.claudeSupportedToolTypes
-    );
-
-    if (!candidate) {
-      // Every Claude-format provider has been migrated — nothing to verify.
-      return;
-    }
-
-    const [providerId] = candidate;
+    const providerId = "kimi";
+    expect(PROVIDERS[providerId]).toBeDefined();
+    expect(PROVIDERS[providerId].transports.some(t => t.format === "claude")).toBe(true);
+    expect(PROVIDERS[providerId].quirks?.claudeSupportedToolTypes).toBeUndefined();
 
     const out = prepareClaudeRequest(
       makeBody([
@@ -136,10 +142,8 @@ describe("prepareClaudeRequest — backward compat: providers without the quirk"
       providerId
     );
 
-    if (out.tools !== undefined) {
-      for (const t of out.tools) {
-        expect(t.type).toBeUndefined();
-      }
-    }
+    expect(out.tools).toHaveLength(1);
+    expect(out.tools[0].name).toBe("no_type_tool");
+    expect(out.tools[0].type).toBeUndefined();
   });
 });

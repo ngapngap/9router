@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// build() is pure; do not load catalog persistence or configured DATA_DIR.
+vi.mock("../../open-sse/providers/catalogOverride.js", () => ({
+  applyCatalogProviderOverrides: vi.fn(),
+}));
 
 import { getCapabilitiesForModel, setCatalogSource } from "../../open-sse/providers/capabilities.js";
 import { PROVIDER_ALIASES, build } from "../../src/lib/modelCatalog/sync.js";
@@ -67,44 +72,29 @@ describe("gpt-6 / gpt-5.4+ context windows", () => {
   });
 });
 
-// Copilot is "github" locally and "github-copilot" upstream. Without that mapping
-// build() resolved no upstream provider for it and skipped every Copilot model, so
-// the daily models.dev sync could never correct a stale hand-written number — which
-// is how the gpt-6 window stayed 3.9x wrong without anything noticing.
-describe("models.dev sync reaches GitHub Copilot", () => {
-  it("maps the local github id onto the upstream github-copilot id", () => {
-    expect(PROVIDER_ALIASES.github).toBe("github-copilot");
+// Retained Kimi uses a different models.dev id. Preserve alias/delta/refinement
+// coverage without requiring the retired Copilot registry or persistence layer.
+describe("models.dev sync reaches retained Kimi", () => {
+  it("maps the local Kimi id onto the upstream moonshotai id", () => {
+    expect(PROVIDER_ALIASES.kimi).toBe("moonshotai");
   });
 
-  it("records a Copilot limit that disagrees with the local tables", () => {
-    // Copilot caps Claude output at 32k where the local floor assumes 64k.
+  it("records an upstream output delta under the local provider id", () => {
     const upstream = {
-      "github-copilot": {
-        models: { "claude-sonnet-4.6": { limit: { context: 200000, output: 32000 } } },
-      },
+      moonshotai: { models: { "kimi-k3.1-pro": { limit: { context: 1048576, output: 65536 } } } },
     };
-    const entries = [
-      { provider: "github", model: "claude-sonnet-4.6", current: { contextWindow: 200000, maxOutput: 64000 } },
-    ];
-
-    // Context agrees, so only the output delta is recorded — and it is filed under
-    // the local id, which is what the reader looks up.
-    expect(build(upstream, entries).providers.github).toEqual({
-      "claude-sonnet-4.6": { maxOutput: 32000 },
-    });
+    const entries = [{ provider: "kimi", model: "kimi-k3.1-pro", current: { contextWindow: 1048576, maxOutput: 131072 } }];
+    expect(build(upstream, entries).providers.kimi).toEqual({ "kimi-k3.1-pro": { maxOutput: 65536 } });
   });
 
-  it("applies those Copilot deltas to an exact MODEL_CAPABILITIES id", () => {
-    // claude-sonnet-4.6 is canonical-exact (128k). Without refine() on that
-    // path the 32k Copilot delta from build() would never be read.
+  it("applies provider-specific deltas even to an exact shared model id", () => {
     setCatalogSource({
       getModalities: () => null,
-      getLimits: (provider, model) =>
-        provider === "github" && model === "claude-sonnet-4.6" ? { maxOutput: 32000 } : null,
+      getLimits: (provider, model) => provider === "kimi" && model === "kimi-k3.1-pro" ? { maxOutput: 65536 } : null,
     });
     try {
-      expect(getCapabilitiesForModel("github", "claude-sonnet-4.6").maxOutput).toBe(32000);
-      expect(getCapabilitiesForModel("claude", "claude-sonnet-4.6").maxOutput).toBe(128000);
+      expect(getCapabilitiesForModel("kimi", "kimi-k3.1-pro").maxOutput).toBe(65536);
+      expect(getCapabilitiesForModel("openrouter", "kimi-k3.1-pro").maxOutput).toBe(131072);
     } finally {
       setCatalogSource(null);
     }

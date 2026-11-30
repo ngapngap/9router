@@ -41,8 +41,6 @@ import {
 } from "./utils";
 import Card from "@/shared/components/Card";
 import { ConfirmModal, EditConnectionModal } from "@/shared/components";
-import AutoPingScheduleModal from "@/app/(dashboard)/dashboard/providers/[id]/AutoPingScheduleModal";
-import { getScheduleSlotLabels } from "@/shared/services/quotaPingSchedule";
 import { USAGE_SUPPORTED_PROVIDERS, AI_PROVIDERS } from "@/shared/constants/providers";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 
@@ -56,16 +54,6 @@ const KIRO_METHOD_LABELS = {
   github: "GitHub",
   imported: "Imported Token",
   api_key: "API Key",
-};
-
-const AUTO_PING_SETTINGS_KEYS = {
-  claude: "claudeAutoPing",
-  codex: "codexAutoPing",
-};
-
-const AUTO_PING_TOOLTIPS = {
-  claude: "When your 5h quota runs out, auto-sends a request the moment it resets so a new window starts right away.",
-  codex: "Auto-starts the next 5h Codex window after reset by sending a tiny request. Consumes a small amount of quota.",
 };
 
 function kiroMethodLabel(conn) {
@@ -163,8 +151,6 @@ export default function ProviderLimits() {
   const [loading, setLoading] = useState({});
   const [errors, setErrors] = useState({});
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [autoPingConfigs, setAutoPingConfigs] = useState({ claude: {}, codex: {} });
-  const [scheduleConnection, setScheduleConnection] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [hasHydratedAutoRefresh, setHasHydratedAutoRefresh] = useState(false);
   const [refreshingAll, setRefreshingAll] = useState(false);
@@ -177,7 +163,6 @@ export default function ProviderLimits() {
   const [resetCreditsState, setResetCreditsState] = useState(null);
   const [showEditModal, setShowEditModal] = useState(false);
   const [selectedConnection, setSelectedConnection] = useState(null);
-  const [proxyPools, setProxyPools] = useState([]);
   // Initialize providerFilter from URL ?provider= param so the page
   // can be bookmarked / deep-linked to a specific provider (#4217).
   const [providerFilter, _setProviderFilter] = useState(
@@ -511,21 +496,6 @@ export default function ProviderLimits() {
     [selectedConnection, fetchConnections, fetchQuota],
   );
 
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/proxy-pools?isActive=true", { cache: "no-store" })
-      .then((res) => res.json())
-      .then((data) => {
-        if (!cancelled && data?.proxyPools) {
-          setProxyPools(data.proxyPools);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   const refreshAll = useCallback(async (force = false) => {
     if (refreshingAll) return;
 
@@ -600,51 +570,14 @@ export default function ProviderLimits() {
     window.localStorage.setItem(AUTO_REFRESH_STORAGE_KEY, String(autoRefresh));
   }, [autoRefresh, hasHydratedAutoRefresh]);
 
-  // Load auto-ping per-connection configs
   useEffect(() => {
     fetch("/api/settings", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : {}))
-      .then((s) => {
-        setAutoPingConfigs({
-          claude: s?.claudeAutoPing || {},
-          codex: s?.codexAutoPing || {},
-        });
-        setQuotaVisibility(s?.quotaVisibility || {});
-      })
+      .then((s) => setQuotaVisibility(s?.quotaVisibility || {}))
       .catch(() => {});
   }, []);
 
-  const handleSaveAutoPing = useCallback(async (connectionId, provider, { reactive, schedule }) => {
-    const settingsKey = AUTO_PING_SETTINGS_KEYS[provider];
-    if (!settingsKey) return;
 
-    const previous = autoPingConfigs;
-    const prevCfg = autoPingConfigs[provider] || {};
-    const nextProviderCfg = {
-      ...prevCfg,
-      connections: { ...(prevCfg.connections || {}), [connectionId]: reactive },
-      schedules: { ...(prevCfg.schedules || {}), [connectionId]: schedule },
-    };
-    const nextConfigs = { ...autoPingConfigs, [provider]: nextProviderCfg };
-    setAutoPingConfigs(nextConfigs);
-
-    try {
-      const r = await fetch("/api/settings", { cache: "no-store" });
-      const s = r.ok ? await r.json() : {};
-      const fullCfg = {
-        ...(s[settingsKey] || {}),
-        connections: nextProviderCfg.connections,
-        schedules: nextProviderCfg.schedules,
-      };
-      await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ [settingsKey]: fullCfg }),
-      });
-    } catch {
-      setAutoPingConfigs(previous);
-    }
-  }, [autoPingConfigs]);
 
   const updateQuotaVisibility = useCallback(async (nextVisibility, previousVisibility) => {
     setQuotaVisibility(nextVisibility);
@@ -1256,38 +1189,6 @@ export default function ProviderLimits() {
                         </Tooltip>
                       </>
                     )}
-                    {AUTO_PING_SETTINGS_KEYS[conn.provider] && conn.authType === "oauth" && (() => {
-                      const cfg = autoPingConfigs[conn.provider] || {};
-                      const isReactive = cfg.connections?.[conn.id] === true;
-                      const schedule = cfg.schedules?.[conn.id];
-                      const isSchedule = schedule?.enabled === true;
-                      const isActive = isReactive || isSchedule;
-
-                      const activeModes = [];
-                      if (isReactive) activeModes.push("On reset");
-                      if (isSchedule) {
-                        const summary = getScheduleSlotLabels(schedule).join(" / ");
-                        activeModes.push(`Scheduled (${summary || "active"})`);
-                      }
-                      const tooltipText = activeModes.length > 0
-                        ? `Auto-ping active: ${activeModes.join(" + ")}. Click to configure.`
-                        : conn.provider === "codex"
-                          ? "Auto-starts the next 5h Codex window after reset or on schedule. Click to configure."
-                          : "Auto-starts a new window on quota reset or fixed schedule. Click to configure.";
-
-                      return (
-                        <Tooltip text={tooltipText}>
-                          <button
-                            type="button"
-                            onClick={() => setScheduleConnection(conn)}
-                            aria-label="Configure auto-ping"
-                            className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${isActive ? "text-primary" : "text-text-muted"}`}
-                          >
-                            <span className="material-symbols-outlined text-[18px]">bolt</span>
-                          </button>
-                        </Tooltip>
-                      );
-                    })()}
                     <Tooltip text="Refresh quota">
                       <button
                         type="button"
@@ -1674,7 +1575,6 @@ export default function ProviderLimits() {
       <EditConnectionModal
         isOpen={showEditModal}
         connection={selectedConnection}
-        proxyPools={proxyPools}
         onSave={handleUpdateConnection}
         onClose={() => {
           setShowEditModal(false);
@@ -1682,16 +1582,6 @@ export default function ProviderLimits() {
         }}
       />
 
-      {scheduleConnection && (
-        <AutoPingScheduleModal
-          isOpen={!!scheduleConnection}
-          onClose={() => setScheduleConnection(null)}
-          connection={scheduleConnection}
-          reactive={autoPingConfigs[scheduleConnection.provider]?.connections?.[scheduleConnection.id] === true}
-          schedule={autoPingConfigs[scheduleConnection.provider]?.schedules?.[scheduleConnection.id] || null}
-          onSave={(result) => handleSaveAutoPing(scheduleConnection.id, scheduleConnection.provider, result)}
-        />
-      )}
     </div>
   );
 }

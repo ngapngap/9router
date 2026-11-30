@@ -2,8 +2,11 @@
 // Sinh snapshot lần đầu (baseline) → sau refactor chạy lại phải khớp y hệt.
 // Mock proxyFetch + uuid-heavy executors KHÔNG cần ở đây vì chỉ gọi buildUrl/buildHeaders (pure).
 import { describe, it, expect } from "vitest";
+import { createRequire } from "node:module";
 import { PROVIDERS } from "../../open-sse/config/providers.js";
 import { DefaultExecutor } from "../../open-sse/executors/default.js";
+
+const { version: PACKAGE_VERSION } = createRequire(import.meta.url)("../../package.json");
 
 // Credentials mẫu cố định (deterministic) — KHÔNG dùng Date.now/random.
 const API_KEY_CRED = { apiKey: "sk-test-APIKEY", providerSpecificData: {} };
@@ -14,23 +17,20 @@ const SPECIAL_CRED = {
   providerSpecificData: { accountId: "ACC123", region: "sgp", baseUrl: "https://custom.example.com/v1", orgId: "ORG9" },
 };
 
-// Provider cần executor riêng (buildUrl/buildHeaders không nằm ở DefaultExecutor) → bỏ qua ở golden này.
-// Chúng được lock riêng ở 11-provider edge tests / unit test chuyên biệt.
-const SPECIALIZED = new Set([
-  "antigravity", "azure", "gemini-cli", "github", "iflow", "qoder", "kiro",
-  "codex", "cursor", "vertex", "vertex-partner", "opencode",
-  "opencode-go", "grok-web", "perplexity-web", "ollama-local", "commandcode",
-  "xiaomi-tokenplan", "mimo-free",
-]);
+// Retained providers whose custom URL/header protocols are covered separately.
+const SPECIALIZED = new Set(["kiro", "opencode", "opencode-go"]);
 
-// Per-process / per-request values: kimi's random device name, minimax's session UUID.
-const VOLATILE_HEADERS = new Set(["x-msh-device-name", "x-mavis-session-id"]);
+// Kimi's device name varies by host; its package version is asserted separately.
+const VOLATILE_HEADERS = new Set(["x-msh-device-name"]);
 
 // Sanitize header: khử token + field thời gian động (kimi X-Msh-Device-Id) để snapshot ổn định.
 function sanitize(headers) {
   const out = {};
   for (const [k, v] of Object.entries(headers)) {
     if (VOLATILE_HEADERS.has(k.toLowerCase())) { out[k] = "<VOLATILE>"; continue; }
+    // This is our package version, not an upstream protocol version. Assert it
+    // below before normalizing so version bumps do not hide header regressions.
+    if (k.toLowerCase() === "x-msh-version") { out[k] = "<PACKAGE_VERSION>"; continue; }
     out[k] = typeof v === "string"
       ? v.replace(/Bearer .+/, "Bearer <TOK>")
           .replace(/sk-test-APIKEY|tok-test-ACCESS/g, "<CRED>")
@@ -61,6 +61,11 @@ describe("GOLDEN buildHeaders (default executor providers)", () => {
   for (const pid of providerIds) {
     it(`${pid} → headers (apiKey / oauth)`, () => {
       const ex = new DefaultExecutor(pid);
+      if (pid === "kimi") {
+        for (const [credentials, stream] of [[API_KEY_CRED, true], [OAUTH_CRED, true], [API_KEY_CRED, false]]) {
+          expect(ex.buildHeaders(credentials, stream)["X-Msh-Version"]).toBe(PACKAGE_VERSION);
+        }
+      }
       const snap = {
         apiKey: safe(() => sanitize(ex.buildHeaders(PROVIDERS[pid].noAuth ? {} : API_KEY_CRED, true))),
         oauth: safe(() => sanitize(ex.buildHeaders(PROVIDERS[pid].noAuth ? {} : OAUTH_CRED, true))),

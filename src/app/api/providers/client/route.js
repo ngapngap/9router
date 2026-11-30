@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getProviderConnections } from "@/lib/localDb";
-import { backfillCodexEmails } from "@/lib/oauth/providers";
+import { toProviderConnectionResponse } from "@/lib/providerConnectionResponse";
 import { USAGE_APIKEY_PROVIDERS, USAGE_SUPPORTED_PROVIDERS } from "@/shared/constants/providers";
 
 const SAFE_FIELDS = [
@@ -12,12 +12,9 @@ const SAFE_FIELDS = [
 ];
 
 const SAFE_PSD_FIELDS = [
-  "baseUrl", "azureEndpoint", "deployment", "apiVersion", "accountId",
-  "region", "projectId", "resourceUrl", "proxyPoolId",
+  "baseUrl", "proxyPoolId",
   "connectionProxyEnabled", "connectionProxyUrl", "connectionNoProxy",
-  "githubLogin", "githubName", "githubEmail", "githubUserId",
-  "username", "firstName", "lastName", "authMethod", "authKind",
-  "profileArn",
+  "authMethod", "authKind", "region", "profileArn",
 ];
 
 const DEFAULT_PAGE_SIZE = 20;
@@ -29,14 +26,15 @@ function maskName(name) {
   return name;
 }
 
-function sanitize(c) {
+function sanitize(connection) {
+  const c = toProviderConnectionResponse(connection);
   const safe = {};
   for (const f of SAFE_FIELDS) if (c[f] !== undefined) safe[f] = c[f];
   if (safe.name) safe.name = maskName(safe.name);
   if (c.providerSpecificData) {
     const psd = {};
     for (const f of SAFE_PSD_FIELDS) {
-      if (c.providerSpecificData[f] !== undefined) psd[f] = c.providerSpecificData[f];
+      if (c.providerSpecificData?.[f] !== undefined) psd[f] = c.providerSpecificData[f];
     }
     safe.providerSpecificData = psd;
   }
@@ -76,8 +74,6 @@ function sortConnections(connections, sort) {
 
 export async function GET(request) {
   try {
-    await backfillCodexEmails();
-
     const { searchParams } = new URL(request.url);
     const provider = searchParams.get("provider") || "all";
     const accountStatus = searchParams.get("accountStatus") || "all";

@@ -11,13 +11,9 @@ import {
   encodeMcpResultError,
   encodeMcpResultToolNotFound,
 } from "../../open-sse/utils/cursorProtobuf.js";
-import {
-  isAgentCapableRequest,
-  buildAgentRunFrame,
-} from "../../open-sse/executors/cursor.js";
 
 // AgentService (agent.v1) codec tests — validate the production implementation
-// in cursorProtobuf.js + the executor's frame builders. Pure round-trip, no network.
+// in cursorProtobuf.js. Pure round-trip, no executor or network dependency.
 // Field numbers verified against Cursor's agent.proto (extracted via @oh-my-pi).
 
 const LEN = 2;
@@ -29,29 +25,6 @@ const entry = (k, v) => Buffer.concat([
 ]);
 
 describe("Cursor AgentService codec (cursorProtobuf.js)", () => {
-  for (const [model, effort, key, value] of [
-    ["gpt-5.2", "high", "reasoning", "high"],
-    ["claude-4.6-opus", "minimal", "effort", "low"],
-    ["composer-2.5", "ultra", "effort", "max"],
-  ]) {
-    it(`forwards ${effort} as a RequestedModel parameter for ${model}`, () => {
-      const frame = buildAgentRunFrame([{ role: "user", content: "hi" }], model, [], effort);
-      const run = decodeMessage(decodeMessage(frame.subarray(5)).get(1)[0].value);
-      const requested = decodeMessage(run.get(9)[0].value);
-      const parameter = decodeMessage(requested.get(3)[0].value);
-      expect(Buffer.from(parameter.get(1)[0].value).toString()).toBe(key);
-      expect(Buffer.from(parameter.get(2)[0].value).toString()).toBe(value);
-      expect(Buffer.from(requested.get(1)[0].value).toString()).toBe(model);
-      expect(run.has(3)).toBe(true);
-    });
-  }
-  for (const effort of [null, "none", ""]) {
-    it(`does not invent a RequestedModel parameter for ${String(effort)}`, () => {
-      const frame = buildAgentRunFrame([{ role: "user", content: "hi" }], "gpt-5.2", [], effort);
-      const run = decodeMessage(decodeMessage(frame.subarray(5)).get(1)[0].value);
-      expect(decodeMessage(run.get(9)[0].value).has(3)).toBe(false);
-    });
-  }
   describe("google.protobuf.Value round-trip", () => {
     const cases = [
       ["null", null],
@@ -216,99 +189,6 @@ describe("Cursor AgentService codec (cursorProtobuf.js)", () => {
       expect(msg.has(5)).toBe(true);
       const tnf = decodeMessage(msg.get(5)[0].value);
       expect(Buffer.from(tnf.get(1)[0].value).toString("utf8")).toBe("missing_tool");
-    });
-  });
-});
-
-describe("Cursor AgentService executor helpers (cursor.js)", () => {
-  describe("isAgentCapableRequest", () => {
-    it("accepts plain text content", () => {
-      expect(isAgentCapableRequest({ messages: [{ role: "user", content: "hi" }] })).toBe(true);
-    });
-
-    it("accepts array text content", () => {
-      expect(isAgentCapableRequest({ messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] })).toBe(true);
-    });
-
-    it("accepts request with tools declared", () => {
-      expect(isAgentCapableRequest({ messages: [{ role: "user", content: "hi" }], tools: [{ function: { name: "t" } }] })).toBe(true);
-    });
-
-    it("accepts history with assistant tool_calls + tool results", () => {
-      expect(isAgentCapableRequest({
-        messages: [
-          { role: "user", content: "weather?" },
-          { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: "{}" } }] },
-          { role: "tool", tool_call_id: "c1", content: "sunny" },
-          { role: "user", content: "thanks" },
-        ],
-      })).toBe(true);
-    });
-
-    it("rejects non-text (image) content", () => {
-      expect(isAgentCapableRequest({ messages: [{ role: "user", content: [{ type: "image_url" }] }] })).toBe(false);
-    });
-
-    it("rejects missing messages", () => {
-      expect(isAgentCapableRequest({})).toBe(false);
-      expect(isAgentCapableRequest(null)).toBe(false);
-    });
-  });
-
-  describe("buildAgentRunFrame", () => {
-    // buildAgentRunFrame returns a wrapped Connect-RPC frame (5-byte header + AgentClientMessage).
-    const unwrap = (frame) => frame.subarray(5);
-
-    it("encodes a text-only run request with system + model", () => {
-      const frame = unwrap(buildAgentRunFrame(
-        [{ role: "system", content: "be brief" }, { role: "user", content: "hi" }],
-        "gpt-5.2",
-      ));
-      const clientMsg = decodeMessage(frame);
-      expect(clientMsg.has(1)).toBe(true); // run_request
-      const run = decodeMessage(clientMsg.get(1)[0].value);
-      expect(run.has(2)).toBe(true); // action
-      expect(run.has(9)).toBe(true); // requested_model
-      // custom_system_prompt (field 8) makes AgentService return an empty turn.
-      expect(run.has(8)).toBe(false);
-      expect(run.has(3)).toBe(true); // ModelDetails — required for thinking variants
-      const action = decodeMessage(run.get(2)[0].value);
-      const userAction = decodeMessage(action.get(1)[0].value);
-      const userMessage = decodeMessage(userAction.get(1)[0].value);
-      const userText = Buffer.from(userMessage.get(1)[0].value).toString("utf8");
-      expect(userText).toContain("be brief");
-      expect(userText).toContain("hi");
-    });
-
-    it("encodes mcp_tools (field 4) when tools are provided", () => {
-      const tools = [{ function: { name: "get_weather", description: "weather", parameters: { type: "object", properties: { city: { type: "string" } } } } }];
-      const frame = unwrap(buildAgentRunFrame([{ role: "user", content: "weather?" }], "gpt-5.2", tools));
-      const run = decodeMessage(decodeMessage(frame).get(1)[0].value);
-      expect(run.has(4)).toBe(true); // mcp_tools
-      const mcpTools = decodeMessage(run.get(4)[0].value);
-      expect(mcpTools.get(1).length).toBe(1);
-    });
-
-    it("omits mcp_tools when no tools provided", () => {
-      const frame = unwrap(buildAgentRunFrame([{ role: "user", content: "hi" }], "gpt-5.2", []));
-      const run = decodeMessage(decodeMessage(frame).get(1)[0].value);
-      expect(run.has(4)).toBe(false);
-    });
-
-    it("encodes conversation_history from prior turns including tool calls/results", () => {
-      const messages = [
-        { role: "user", content: "weather in Tokyo?" },
-        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Tokyo"}' } }] },
-        { role: "tool", tool_call_id: "c1", content: "18C cloudy" },
-        { role: "user", content: "thanks" },
-      ];
-      const frame = unwrap(buildAgentRunFrame(messages, "gpt-5.2", []));
-      const run = decodeMessage(decodeMessage(frame).get(1)[0].value);
-      const action = decodeMessage(run.get(2)[0].value);
-      const userAction = decodeMessage(action.get(1)[0].value);
-      expect(userAction.has(7)).toBe(true); // conversation_history (field 7)
-      const history = decodeMessage(userAction.get(7)[0].value);
-      expect(history.get(1).length).toBeGreaterThanOrEqual(2); // prior turns
     });
   });
 });

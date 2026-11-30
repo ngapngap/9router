@@ -35,11 +35,12 @@ describe("detectRequiredCapabilities", () => {
     expect(r.has("vision")).toBe(true);
   });
 
-  it("web_search tool -> search", () => {
+  it("does not auto-switch for web_search tools while search routing is disabled", () => {
     const r = detectRequiredCapabilities({ messages: [{ role: "user", content: "q" }], tools: [
       { type: "web_search" },
     ] });
-    expect(r.has("search")).toBe(true);
+    expect(r.has("search")).toBe(false);
+    expect(r.size).toBe(0);
   });
 
   it("responses input_image -> vision", () => {
@@ -57,18 +58,22 @@ describe("reorderByCapabilities", () => {
   });
 
   it("floats vision-capable model to front, keeps fallback", () => {
-    // deepseek-chat = no vision; claude-sonnet = vision
-    const models = ["deepseek/deepseek-chat", "anthropic/claude-sonnet-4.6"];
+    // Retained providers still expose both text-only and vision models.
+    const models = ["openrouter/deepseek-chat", "kiro/claude-sonnet-4.6"];
+    const before = [...models];
     const out = reorderByCapabilities(models, new Set(["vision"]));
-    expect(out[0]).toBe("anthropic/claude-sonnet-4.6");
-    expect(out).toContain("deepseek/deepseek-chat"); // not dropped
+    expect(out[0]).toBe("kiro/claude-sonnet-4.6");
+    expect(out).toContain("openrouter/deepseek-chat"); // not dropped
     expect(out).toHaveLength(2);
+    expect(models).toEqual(before);
   });
 
   it("keeps order when no model matches", () => {
-    const models = ["deepseek/deepseek-chat", "deepseek/deepseek-reasoner"];
+    const models = ["openrouter/deepseek-chat", "openrouter/deepseek-reasoner"];
+    const before = [...models];
     const out = reorderByCapabilities(models, new Set(["vision"]));
-    expect(out).toBe(models);
+    expect(out).toEqual(before);
+    expect(models).toEqual(before);
   });
 
   it("single model -> unchanged", () => {

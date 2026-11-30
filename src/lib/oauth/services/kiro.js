@@ -35,8 +35,7 @@ export class KiroService {
     });
 
     if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`Failed to register client: ${error}`);
+      throw new Error(`Failed to register client (HTTP ${response.status})`);
     }
 
     const data = await response.json();
@@ -67,8 +66,7 @@ export class KiroService {
     });
 
     if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`Failed to start device authorization: ${error}`);
+      throw new Error(`Failed to start device authorization (HTTP ${response.status})`);
     }
 
     const data = await response.json();
@@ -131,6 +129,7 @@ export class KiroService {
    * Uses kiro:// custom protocol as required by AWS Cognito whitelist
    */
   buildSocialLoginUrl(provider, codeChallenge, state) {
+    if (!["google", "github"].includes(provider)) throw new Error("Unsupported Kiro social provider");
     const idp = provider === "google" ? "Google" : "Github";
     // AWS Cognito only whitelists kiro:// protocol, not localhost
     const redirectUri = "kiro://kiro.kiroAgent/authenticate-success";
@@ -158,8 +157,7 @@ export class KiroService {
     });
 
     if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`Token exchange failed: ${error}`);
+      throw new Error(`Token exchange failed (HTTP ${response.status})`);
     }
 
     const data = await response.json();
@@ -175,7 +173,7 @@ export class KiroService {
    * Refresh token using refresh token
    */
   async refreshToken(refreshToken, providerSpecificData = {}) {
-    const { authMethod, clientId, clientSecret, region } = providerSpecificData;
+    const { clientId, clientSecret, region } = providerSpecificData;
 
     // AWS SSO OIDC refresh (Builder ID or IDC)
     if (clientId && clientSecret) {
@@ -197,8 +195,7 @@ export class KiroService {
       });
 
       if (!response.ok) {
-        const error = await response.text();
-        throw new Error(`Token refresh failed: ${error}`);
+        throw new Error(`Token refresh failed (HTTP ${response.status})`);
       }
 
       const data = await response.json();
@@ -222,8 +219,7 @@ export class KiroService {
     });
 
     if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`Token refresh failed: ${error}`);
+      throw new Error(`Token refresh failed (HTTP ${response.status})`);
     }
 
     const data = await response.json();
@@ -280,8 +276,7 @@ export class KiroService {
     });
 
     if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`Failed to list profiles: ${error}`);
+      throw new Error(`Failed to list profiles (HTTP ${response.status})`);
     }
 
     const data = await response.json();
@@ -296,11 +291,11 @@ export class KiroService {
    * to ListAvailableProfiles can return HTTP 200 with an empty list for an
    * arbitrary key, so it is not proof that the key can run inference.
    */
-  async listAvailableApiKeyModels(apiKey, region = "us-east-1") {
+  async listAvailableApiKeyModels(apiKey, region = "us-east-1", fetcher = fetch) {
     assertValidAwsRegion(region);
     const params = new URLSearchParams({ origin: "AI_EDITOR" });
     const endpoint = `https://q.${region}.amazonaws.com/ListAvailableModels?${params}`;
-    const response = await fetch(endpoint, {
+    const response = await fetcher(endpoint, {
       method: "GET",
       headers: {
         "Authorization": `Bearer ${apiKey}`,
@@ -312,8 +307,7 @@ export class KiroService {
     });
 
     if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`Failed to list API-key models: ${error}`);
+      throw new Error(`Failed to list API-key models (HTTP ${response.status})`);
     }
 
     const data = await response.json();
@@ -328,14 +322,14 @@ export class KiroService {
    * Validate an API-key credential through the same Amazon Q surface used for
    * inference. API keys are account-bound but do not require a profileArn.
    */
-  async validateApiKey(apiKey, region = "us-east-1") {
+  async validateApiKey(apiKey, region = "us-east-1", fetcher = fetch) {
     if (!apiKey || typeof apiKey !== "string" || !apiKey.trim()) {
       throw new Error("API key is required");
     }
     const trimmed = apiKey.trim();
 
     try {
-      await this.listAvailableApiKeyModels(trimmed, region);
+      await this.listAvailableApiKeyModels(trimmed, region, fetcher);
     } catch (error) {
       throw new Error(`API key validation failed: ${error.message}`);
     }
@@ -371,8 +365,7 @@ export class KiroService {
     });
 
     if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`Failed to list models: ${error}`);
+      throw new Error(`Failed to list models (HTTP ${response.status})`);
     }
 
     const data = await response.json();

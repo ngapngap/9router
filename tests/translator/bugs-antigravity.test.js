@@ -3,7 +3,6 @@ import { describe, it, expect } from "vitest";
 import "./registerAll.js";
 import { translateRequest, translateResponse, initState } from "../../open-sse/translator/index.js";
 import { FORMATS } from "../../open-sse/translator/formats.js";
-import { AntigravityExecutor } from "../../open-sse/executors/antigravity.js";
 import { openaiToAntigravityRequest } from "../../open-sse/translator/request/openai-to-gemini.js";
 import { ANTIGRAVITY_DEFAULT_SYSTEM } from "../../open-sse/config/appConstants.js";
 
@@ -81,34 +80,7 @@ describe("Antigravity → Claude", () => {
   });
 });
 
-describe("Antigravity executor", () => {
-  it("strips optional from nested tool schemas", () => {
-    const out = new AntigravityExecutor().transformRequest("gemini-2.5-pro", {
-      request: {
-        contents: [{ role: "user", parts: [{ text: "hi" }] }],
-        tools: [{
-          functionDeclarations: [{
-            name: "lookup",
-            description: "Lookup a value",
-            parameters: {
-              type: "object",
-              properties: {
-                query: {
-                  type: "string",
-                  description: "Search query",
-                  optional: true,
-                },
-              },
-            },
-          }],
-        }],
-      },
-    }, true, { projectId: "project-1", connectionId: "conn-1" });
-
-    const query = out.request.tools[0].functionDeclarations[0].parameters.properties.query;
-    expect(query).toEqual({ type: "string", description: "Search query" });
-  });
-
+describe("OpenAI → Antigravity source format", () => {
   it("does not inject the legacy Antigravity default system prompt for Gemini-backed models", () => {
     const out = openaiToAntigravityRequest("gemini-3.5-flash-low", {
       messages: [

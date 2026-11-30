@@ -2,17 +2,8 @@
 import REGISTRY from "open-sse/providers/registry/index.js";
 import { RISK_NOTICE } from "@/shared/constants/providersDisplay.js";
 
-// Optional per-provider fields copied from the registry entry into the UI object.
-const OPTIONAL_ENTRY_KEYS = [
-  "credentialFallback", "modelsFetcher",
-];
-
 // Build provider UI object from registry entry
 function buildProviderEntry(r) {
-  const extraFields = {};
-  for (const k of OPTIONAL_ENTRY_KEYS) {
-    if (r[k] !== undefined) extraFields[k] = r[k];
-  }
   const display = { ...(r.display || {}) };
   if (display.deprecationNotice === "RISK_NOTICE") display.deprecationNotice = RISK_NOTICE;
   return {
@@ -20,7 +11,6 @@ function buildProviderEntry(r) {
     id: r.id,
     alias: r.uiAlias || r.alias,
     ...(r.hidden ? { hidden: true } : {}),
-    ...extraFields,
     ...(r.priority !== undefined ? { priority: r.priority } : {}),
     ...(r.hasFree ? { hasFree: true } : {}),
     ...(r.thinkingConfig ? { thinkingConfig: r.thinkingConfig } : {}),
@@ -42,7 +32,7 @@ const byCategory = (cat) => Object.fromEntries(
 );
 
 export const FREE_PROVIDERS = byCategory("free");
-export const FREE_TIER_PROVIDERS = byCategory("freeTier");
+export const FREE_TIER_PROVIDERS = byCategory("freeTier"); // both empty in this build
 
 // Thinking config definitions
 // options: list of selectable modes ("auto" = no override from server)
@@ -64,9 +54,6 @@ export const THINKING_CONFIG = {
 export const OAUTH_PROVIDERS = byCategory("oauth");
 export const APIKEY_PROVIDERS = byCategory("apikey");
 
-// Web Cookie Providers (use browser session cookie instead of API key)
-export const WEB_COOKIE_PROVIDERS = byCategory("webCookie");
-
 export const OPENAI_COMPATIBLE_PREFIX = "openai-compatible-";
 export const ANTHROPIC_COMPATIBLE_PREFIX = "anthropic-compatible-";
 
@@ -79,13 +66,12 @@ export function isAnthropicCompatibleProvider(providerId) {
 }
 
 // All providers (combined)
-export const AI_PROVIDERS = { ...FREE_PROVIDERS, ...FREE_TIER_PROVIDERS, ...OAUTH_PROVIDERS, ...APIKEY_PROVIDERS, ...WEB_COOKIE_PROVIDERS };
+export const AI_PROVIDERS = { ...FREE_PROVIDERS, ...FREE_TIER_PROVIDERS, ...OAUTH_PROVIDERS, ...APIKEY_PROVIDERS };
 
 // Auth methods
 export const AUTH_METHODS = {
   oauth: { id: "oauth" },
   apikey: { id: "apikey" },
-  cookie: { id: "cookie" },
 };
 
 // Helper: Get provider by alias

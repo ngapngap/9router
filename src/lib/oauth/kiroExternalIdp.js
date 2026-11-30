@@ -1,3 +1,5 @@
+import { assertValidAwsRegion } from "./constants/oauth.js";
+
 const MICROSOFT_TOKEN_ENDPOINT_HOSTS = new Set([
   "login.microsoftonline.com",
   "login.microsoft.com",
@@ -31,6 +33,9 @@ export function validateMicrosoftTokenEndpoint(rawEndpoint) {
     throw new Error("token_endpoint must be a Microsoft login endpoint");
   }
 
+  if (parsed.username || parsed.password || parsed.port && parsed.port !== "443" || parsed.search || parsed.hash || !/^\/[^/]+\/oauth2(?:\/v2\.0)?\/token\/?$/.test(parsed.pathname)) {
+    throw new Error("token_endpoint must be a Microsoft OAuth token endpoint");
+  }
   return parsed.toString();
 }
 
@@ -84,7 +89,7 @@ export function normalizeKiroExternalIdpAuth(rawAuth) {
     }
   }
 
-  if (!input || typeof input !== "object") {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new Error("CLIProxyAPI auth JSON is required");
   }
 
@@ -99,6 +104,7 @@ export function normalizeKiroExternalIdpAuth(rawAuth) {
   const tokenEndpoint = validateMicrosoftTokenEndpoint(input.token_endpoint || input.tokenEndpoint);
   const profileArn = normalizeString(input.profile_arn || input.profileArn);
   const region = normalizeString(input.region) || DEFAULT_REGION;
+  assertValidAwsRegion(region);
   const scope = normalizeScope(input.scopes || input.scope);
 
   if (!accessToken) throw new Error("access_token is required");

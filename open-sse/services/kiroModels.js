@@ -22,6 +22,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { createHash } from "crypto";
 import { refreshKiroToken } from "./tokenRefresh.js";
+import { proxyAwareFetch } from "../utils/proxyFetch.js";
 
 const KIRO_RUNTIME_SDK_VERSION = "1.0.0";
 const KIRO_AGENT_OS = "windows";
@@ -55,7 +56,7 @@ function stripSyntheticSuffixes(id) {
 function regionFromProfileArn(profileArn) {
   if (!profileArn || typeof profileArn !== "string") return DEFAULT_REGION;
   const parts = profileArn.split(":");
-  if (parts.length >= 4 && parts[3]) return parts[3];
+  if (parts.length >= 4 && /^[a-z]{2}(?:-gov)?-[a-z]+-\d$/.test(parts[3])) return parts[3];
   return DEFAULT_REGION;
 }
 
@@ -156,35 +157,43 @@ function formatDisplayName(modelName, modelId, rateMultiplier) {
  * Fetch the raw model catalog from Kiro. Returns the array under `.models`
  * from the API response, or throws on network/HTTP error.
  */
-async function fetchKiroCatalogRaw(credentials, signal) {
+async function fetchKiroCatalogRaw(credentials, signal, proxyOptions = null) {
   const profileArn = credentials?.providerSpecificData?.profileArn || "";
-  const region = regionFromProfileArn(profileArn);
+  const configuredRegion = credentials?.providerSpecificData?.region;
+  const region = profileArn
+    ? regionFromProfileArn(profileArn)
+    : (typeof configuredRegion === "string" && /^[a-z]{2}(?:-gov)?-[a-z]+-\d$/.test(configuredRegion)
+      ? configuredRegion
+      : DEFAULT_REGION);
   const params = new URLSearchParams();
   params.set("origin", "AI_EDITOR");
   if (profileArn) params.set("profileArn", profileArn);
   const url = `https://q.${region}.amazonaws.com/ListAvailableModels?${params.toString()}`;
 
+  const authMethod = credentials?.providerSpecificData?.authMethod;
   const headers = {
     ...buildKiroFingerprintHeaders(credentials),
-    "Authorization": `Bearer ${credentials?.accessToken || ""}`
+    "Authorization": `Bearer ${credentials?.accessToken || credentials?.apiKey || ""}`,
+    ...(authMethod === "api_key" ? { tokentype: "API_KEY" } : {}),
+    ...(authMethod === "external_idp" ? { TokenType: "EXTERNAL_IDP" } : {})
   };
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort("timeout"), FETCH_TIMEOUT_MS);
-  // Forward outer cancellation if any.
-  if (signal && typeof signal.addEventListener === "function") {
-    signal.addEventListener("abort", () => controller.abort(signal.reason));
-  }
+  const onAbort = () => controller.abort(signal.reason);
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener?.("abort", onAbort, { once: true });
 
   let response;
   try {
-    response = await fetch(url, {
+    response = await proxyAwareFetch(url, {
       method: "GET",
       headers,
       signal: controller.signal
-    });
+    }, proxyOptions);
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener?.("abort", onAbort);
   }
 
   if (!response.ok) {
@@ -212,6 +221,7 @@ function cacheKey(credentials) {
     || psd.clientId
     || credentials?.refreshToken
     || credentials?.accessToken
+    || credentials?.apiKey
     || "anonymous";
   return createHash("sha256").update(`kiro:${seed}`).digest("hex");
 }
@@ -234,8 +244,8 @@ function cacheKey(credentials) {
  * @returns {Promise<{ models: object[], rawModels: object[] } | null>}
  */
 export async function resolveKiroModels(credentials, options = {}) {
-  if (!credentials || !credentials.accessToken) {
-    options.log?.debug?.("KIRO_MODELS", "No accessToken; skipping live fetch");
+  if (!credentials || !(credentials.accessToken || credentials.apiKey)) {
+    options.log?.debug?.("KIRO_MODELS", "No access token or API key; skipping live fetch");
     return null;
   }
 
@@ -250,28 +260,43 @@ export async function resolveKiroModels(credentials, options = {}) {
 
   let raw;
   try {
-    raw = await fetchKiroCatalogRaw(credentials, options.signal);
+    raw = await fetchKiroCatalogRaw(credentials, options.signal, options.proxyOptions);
   } catch (err) {
     if (err && err.status === 401 && credentials.refreshToken) {
       options.log?.info?.("KIRO_MODELS", "Got 401 from Kiro; refreshing token");
-      const refreshed = await refreshKiroToken(
-        credentials.refreshToken,
-        credentials.providerSpecificData,
-        options.log
-      );
+      let refreshed;
+      try {
+        refreshed = await refreshKiroToken(
+          credentials.refreshToken,
+          credentials.providerSpecificData,
+          options.log,
+          options.proxyOptions
+        );
+      } catch (refreshError) {
+        options.log?.warn?.("KIRO_MODELS", `Token refresh failed: ${refreshError?.message || refreshError}`);
+        return null;
+      }
       if (refreshed?.accessToken) {
-        const next = { ...credentials, ...refreshed };
+        const next = {
+          ...credentials,
+          ...refreshed,
+          providerSpecificData: {
+            ...(credentials.providerSpecificData || {}),
+            ...(refreshed.providerSpecificData || {}),
+          },
+        };
         if (typeof options.onCredentialsRefreshed === "function") {
           try { await options.onCredentialsRefreshed(refreshed); } catch (e) {
             options.log?.warn?.("KIRO_MODELS", `onCredentialsRefreshed failed: ${e?.message || e}`);
           }
         }
         try {
-          raw = await fetchKiroCatalogRaw(next, options.signal);
+          raw = await fetchKiroCatalogRaw(next, options.signal, options.proxyOptions);
           // Update the in-memory credential reference too so retry logic uses
           // the fresh token consistently.
           credentials.accessToken = next.accessToken;
           if (next.refreshToken) credentials.refreshToken = next.refreshToken;
+          credentials.providerSpecificData = next.providerSpecificData;
         } catch (err2) {
           options.log?.warn?.("KIRO_MODELS", `Retry after refresh failed: ${err2?.message || err2}`);
           return null;

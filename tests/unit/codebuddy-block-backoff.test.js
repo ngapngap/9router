@@ -28,33 +28,33 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("CodeBuddy Intl block backoff (#5024)", () => {
+describe("WorkBuddy AI block backoff (#5024)", () => {
   it.each(["11128:request illegal", "conversation id missing"])("backs off for %s", (msg) => {
-    expect(checkFallbackError(400, { code: 11128, msg }, 0, "codebuddy-intl")).toEqual({
+    expect(checkFallbackError(400, { code: 11128, msg }, 0, "workbuddy-ai")).toEqual({
       shouldFallback: true, cooldownMs: BACKOFF_CONFIG.base, newBackoffLevel: 1,
     });
   });
 
   it("increases repeated block cooldowns and respects the existing cap", () => {
     expect([0, 1, 2].map((level) =>
-      checkFallbackError(400, "request illegal", level, "codebuddy-intl").cooldownMs,
+      checkFallbackError(400, "request illegal", level, "workbuddy-ai").cooldownMs,
     )).toEqual([BACKOFF_CONFIG.base, BACKOFF_CONFIG.base * 2, BACKOFF_CONFIG.base * 4]);
-    expect(checkFallbackError(400, "request illegal", BACKOFF_CONFIG.maxLevel, "codebuddy-intl"))
+    expect(checkFallbackError(400, "request illegal", BACKOFF_CONFIG.maxLevel, "workbuddy-ai"))
       .toEqual({ shouldFallback: true, cooldownMs: BACKOFF_CONFIG.max, newBackoffLevel: BACKOFF_CONFIG.maxLevel });
   });
 
-  it.each(["openai", "codebuddy-cn", null])("keeps the same text request-scoped for provider %s", (provider) => {
+  it.each(["glm", "workbuddy", null])("keeps the same text request-scoped for provider %s", (provider) => {
     expect(checkFallbackError(400, "request illegal", 0, provider))
       .toEqual({ shouldFallback: false, cooldownMs: 0, requestScoped: true });
   });
 
   it("does not classify every 11128 code as a block", () => {
-    expect(checkFallbackError(400, { code: 11128, msg: "first message is not system prompt" }, 0, "codebuddy-intl"))
+    expect(checkFallbackError(400, { code: 11128, msg: "first message is not system prompt" }, 0, "workbuddy-ai"))
       .toEqual({ shouldFallback: false, cooldownMs: 0, requestScoped: true });
   });
 
-  it("persists the account cooldown and incremented backoff level through the cbai alias", async () => {
-    const result = await markAccountUnavailable("cb-account", 400, "request illegal", "cbai", "test-model");
+  it("persists the account cooldown and incremented backoff level through the wbai alias", async () => {
+    const result = await markAccountUnavailable("cb-account", 400, "request illegal", "wbai", "test-model");
     expect(result.shouldFallback).toBe(true);
     expect(db.updateProviderConnection).toHaveBeenCalledWith("cb-account", expect.objectContaining({
       "modelLock_test-model": new Date(Date.now() + BACKOFF_CONFIG.base * 4).toISOString(),
@@ -64,21 +64,21 @@ describe("CodeBuddy Intl block backoff (#5024)", () => {
     }));
   });
 
-  it.each(["codebuddy-intl", "cbai"])("advances a combo after a %s block", async (provider) => {
+  it.each(["workbuddy-ai", "wbai"])("advances a combo after a %s block", async (provider) => {
     const backup = Response.json({ choices: [{ message: { content: "backup response" } }] });
     const dispatch = vi.fn()
       .mockResolvedValueOnce(Response.json({ error: { message: "11128:request illegal" } }, { status: 400 }))
       .mockResolvedValueOnce(backup);
     const result = await handleComboChat({
       body: { messages: [{ role: "user", content: "Hello" }] },
-      models: [`${provider}/test-model`, "openai/backup-model"],
+      models: [`${provider}/test-model`, "glm/backup-model"],
       handleSingleModel: dispatch,
       log: { info: vi.fn(), warn: vi.fn() },
       comboName: "blocked-combo", comboStrategy: "fallback",
     });
     expect(result).toBe(backup);
     expect(dispatch.mock.calls.map(([, model]) => model)).toEqual([
-      `${provider}/test-model`, "openai/backup-model",
+      `${provider}/test-model`, "glm/backup-model",
     ]);
   });
 
@@ -86,7 +86,7 @@ describe("CodeBuddy Intl block backoff (#5024)", () => {
     const error = Response.json({ error: { message: "first message is not system prompt" } }, { status: 400 });
     const dispatch = vi.fn().mockResolvedValue(error);
     const result = await handleComboChat({
-      body: { messages: [] }, models: ["cbai/test-model", "openai/backup-model"],
+      body: { messages: [] }, models: ["wbai/test-model", "glm/backup-model"],
       handleSingleModel: dispatch, log: { info: vi.fn(), warn: vi.fn() },
       comboName: "malformed-combo", comboStrategy: "fallback",
     });

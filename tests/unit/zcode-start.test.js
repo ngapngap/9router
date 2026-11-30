@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { readFileSync } from "node:fs";
+import { PROVIDERS } from "../../open-sse/providers/index.js";
+vi.mock("node-machine-id", () => ({ machineIdSync: () => "synthetic-machine-id", default: { machineIdSync: () => "synthetic-machine-id" } }));
 
 vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
   proxyAwareFetch: vi.fn(),
@@ -72,11 +74,13 @@ beforeEach(() => {
 });
 
 describe("ZCode Start Plan request shape", () => {
-  it("uses the 0.1.32 plugin's app version and exact source-header allowlist", () => {
+  it("uses the registry app version and exact source-header allowlist", () => {
     const headers = zcodeSourceHeaders("glm", "11111111-1111-4111-8111-111111111111");
-    expect(startPlanConfig("glm").appVersion).toBe("3.16.3");
-    expect(headers["User-Agent"]).toBe("ZCode/3.16.3");
-    expect(headers["X-ZCode-App-Version"]).toBe("3.16.3");
+    const appVersion = PROVIDERS.glm.startPlan.appVersion;
+    expect(appVersion).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(startPlanConfig("glm").appVersion).toBe(appVersion);
+    expect(headers["User-Agent"]).toBe(`ZCode/${appVersion}`);
+    expect(headers["X-ZCode-App-Version"]).toBe(appVersion);
     expect(headers["anthropic-version"]).toBe("2023-06-01");
     expect(headers["X-Client-Language"]).toBe("unknown");
     expect(headers["X-Client-Timezone"]).toBe("unknown");
@@ -116,7 +120,7 @@ describe("ZCode Start Plan request shape", () => {
     expect(result.system[0].text).toBe(prompt.prefix);
     expect(result.system[1].text).toBe(prompt.stable + "\n\n" + prompt.desktop);
     expect(result.system[2].text).toContain("Primary working directory: /tmp/project");
-    expect(result.system[2].text).toContain("Is a git repository: no");
+    expect(result.system[2].text).toContain(`Is a git repository: ${prompt.environment.gitNo}`);
     expect(result.system[2].text).toContain("zai-api/GLM-5.3");
     expect(result.system.every((block) => block.cache_control?.type === "ephemeral")).toBe(true);
     expect(result.system[2].text).toContain("Agent rules");
@@ -145,6 +149,7 @@ describe("ZCode Start Plan request shape", () => {
       messages: [],
     }, "zai-api", "glm-5.3");
     expect(codex.system[2].text).toContain("Primary working directory: /tmp/codex");
+    // An explicit client marker is preserved verbatim; gitYes is the fallback.
     expect(codex.system[2].text).toContain("Is a git repository: yes");
 
     const shaped = { system: [{ type: "text", text: prompt.prefix }], messages: [] };
@@ -326,7 +331,7 @@ describe("ZCode plan decision and usage", () => {
     const token = jwt();
     proxyAwareFetch.mockResolvedValueOnce(jsonResponse({ code: 0, data: giftBalance() }));
     expect((await fetchStartBalance("glm", token)).plans).toHaveLength(1);
-    expect(proxyAwareFetch.mock.calls[0][0]).toContain("app_version=3.16.3");
+    expect(new URL(proxyAwareFetch.mock.calls[0][0]).searchParams.get("app_version")).toBe(PROVIDERS.glm.startPlan.appVersion);
     await expect(fetchStartBalance("glm", jwt(1))).rejects.toThrow("sign in to ZCode again");
     expect(proxyAwareFetch).toHaveBeenCalledTimes(1);
   });

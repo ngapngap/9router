@@ -1,9 +1,8 @@
 /**
  * Unit tests for open-sse/shared/commandCodeHeaders.js and its consumers.
  *
- * Target header set = command-code@1.88.0 buildCommandAuthHeaders():
- * User-Agent "cli", x-command-code-version, x-cli-environment "production",
- * x-cli-surface "cli", x-taste-learning, x-project-slug = slugify(cwd), x-session-id.
+ * Retained helpers cover slugification, session IDs, auth and translator continuity.
+ * Static upstream identity headers belonged to the retired provider registry.
  */
 
 import { describe, it, expect } from "vitest";
@@ -14,7 +13,6 @@ import {
   COMMAND_CODE_WORKING_DIR,
   COMMAND_CODE_PROJECT_SLUG,
 } from "../../open-sse/shared/commandCodeHeaders.js";
-import { CommandCodeExecutor } from "../../open-sse/executors/commandcode.js";
 import { openaiToCommandCodeRequest } from "../../open-sse/translator/request/openai-to-commandcode.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -56,15 +54,10 @@ describe("toCommandCodeSessionUuid", () => {
 });
 
 describe("buildCommandCodeHeaders", () => {
-  it("emits the official CLI header set", () => {
+  it("emits shared session and auth headers without retired provider identity", () => {
     const h = buildCommandCodeHeaders({ apiKey: "user_test", sessionId: "sid-1", accept: "text/event-stream" });
     expect(h).toEqual({
       "Content-Type": "application/json",
-      "User-Agent": "cli",
-      "x-command-code-version": "1.88.0",
-      "x-cli-environment": "production",
-      "x-cli-surface": "cli",
-      "x-taste-learning": "false",
       "x-project-slug": COMMAND_CODE_PROJECT_SLUG,
       "x-session-id": "sid-1",
       "Authorization": "Bearer user_test",
@@ -79,7 +72,7 @@ describe("buildCommandCodeHeaders", () => {
   });
 });
 
-describe("Command Code session continuity (translator → executor)", () => {
+describe("Command Code source translator session continuity", () => {
   const body = { messages: [{ role: "user", content: "hi" }] };
 
   it("keeps threadId stable for the same captured session", () => {
@@ -89,12 +82,5 @@ describe("Command Code session continuity (translator → executor)", () => {
     expect(a.threadId).toMatch(UUID_RE);
     expect(b.threadId).toBe(a.threadId);
     expect(a.config.workingDir).toBe(COMMAND_CODE_WORKING_DIR);
-  });
-
-  it("sends x-session-id equal to the body threadId", () => {
-    const translated = openaiToCommandCodeRequest("m", body, true, { _clientSessionId: "conv-2" });
-    const headers = new CommandCodeExecutor().buildHeaders({ apiKey: "user_test" }, true, "", "m", translated);
-    expect(headers["x-session-id"]).toBe(translated.threadId);
-    expect(headers["Accept"]).toBe("text/event-stream");
   });
 });

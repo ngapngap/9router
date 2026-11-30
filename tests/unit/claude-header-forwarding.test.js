@@ -1,358 +1,151 @@
-/**
- * Unit tests for Anthropic header forwarding pipeline
- *
- * Tests cover:
- *  - default.js buildHeaders(): static provider defaults + model-gated anthropic-beta
- *  - default.js buildHeaders(): anthropic-compatible non-Anthropic host stripping
- *  - default.js buildHeaders(): anthropic-compatible official host keeps headers
- *  - proxyFetch.js: api.anthropic.com routes through anthropicFetch path
- */
+/** Retained Anthropic-compatible auth, model beta, host stripping and native transport contracts. */
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { CLAUDE_API_HEADERS, ANTHROPIC_API_VERSION } from "../../open-sse/providers/shared.js";
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+// Header-only executor tests must not install the transport's global fetch patch.
+vi.mock("../../open-sse/utils/proxyFetch.js", () => ({ proxyAwareFetch: vi.fn() }));
+import { DefaultExecutor } from "../../open-sse/executors/default.js";
 
-// ─── DefaultExecutor.buildHeaders() ──────────────────────────────────────────
+const official = "https://api.anthropic.com/v1";
+const custom = "https://myproxy.example.com/v1";
+const executor = () => new DefaultExecutor("anthropic-compatible-test");
+const credentials = (baseUrl = custom, extra = {}) => ({
+  apiKey: "synthetic-api-key",
+  providerSpecificData: { baseUrl },
+  // Explicit gateway input makes stripping assertions non-vacuous without a
+  // retired first-party provider supplying its static fingerprint.
+  runtimeTransport: {
+    headers: {
+      ...CLAUDE_API_HEADERS,
+      "X-App": "cli",
+      "anthropic-dangerous-direct-browser-access": "true",
+      "X-Gateway": "preserve",
+    },
+    auth: {
+      apiKey: { header: "x-api-key", scheme: "raw" },
+      oauth: { header: "Authorization", scheme: "bearer" },
+      anthropicVersion: true,
+    },
+  },
+  ...extra,
+});
+const betas = (headers) => (headers["Anthropic-Beta"] || headers["anthropic-beta"] || "").split(",");
 
-describe("DefaultExecutor.buildHeaders() — claude provider", () => {
-  let DefaultExecutor;
-
-  beforeEach(async () => {
-    vi.resetModules();
-    const mod = await import("open-sse/executors/default.js");
-    DefaultExecutor = mod.DefaultExecutor || mod.default;
+describe("DefaultExecutor.buildHeaders — retained Anthropic-compatible nodes", () => {
+  it("uses the shared version and API-key auth without a model", () => {
+    const headers = executor().buildHeaders(credentials(official), true);
+    expect(headers["Anthropic-Version"]).toBe(ANTHROPIC_API_VERSION);
+    expect(headers["x-api-key"]).toBe("synthetic-api-key");
+    expect(headers.Authorization).toBeUndefined();
   });
 
-  it("uses static provider defaults when no model is given", () => {
-    const executor = new DefaultExecutor("claude");
-    const headers = executor.buildHeaders({ apiKey: "sk-test" }, true);
-
-    const hasVersion =
-      headers["Anthropic-Version"] === "2023-06-01" ||
-      headers["anthropic-version"] === "2023-06-01";
-    expect(hasVersion).toBe(true);
-    expect(headers["User-Agent"]).toBe("claude-cli/2.1.280 (external, sdk-cli)");
+  it.each(["claude-opus-5", "claude-sonnet-5"])("adds heavy-agent beta flags for %s", (model) => {
+    const flags = betas(executor().buildHeaders(credentials(), true, undefined, model));
+    expect(flags).toContain("advanced-tool-use-2025-11-20");
+    expect(flags).toContain("effort-2025-11-24");
   });
 
-  it("includes heavy-agent beta flags for claude-opus-5", () => {
-    const executor = new DefaultExecutor("claude");
-    const headers = executor.buildHeaders({ apiKey: "sk-test" }, true, undefined, "claude-opus-5");
-    const betaFlags = headers["Anthropic-Beta"].split(",").map(s => s.trim());
-    expect(betaFlags).toContain("advanced-tool-use-2025-11-20");
-    expect(betaFlags).toContain("effort-2025-11-24");
+  it.each(["claude-haiku-4-5-20251001", "claude-fable-5"])("omits heavy-agent flags for %s", (model) => {
+    const flags = betas(executor().buildHeaders(credentials(official), true, undefined, model));
+    expect(flags).not.toContain("advanced-tool-use-2025-11-20");
+    expect(flags).not.toContain("effort-2025-11-24");
+    expect(flags).toContain("claude-code-20250219");
   });
 
-  it("includes heavy-agent beta flags for claude-sonnet-5", () => {
-    const executor = new DefaultExecutor("claude");
-    const headers = executor.buildHeaders({ apiKey: "sk-test" }, true, undefined, "claude-sonnet-5");
-    const betaFlags = headers["Anthropic-Beta"].split(",").map(s => s.trim());
-    expect(betaFlags).toContain("advanced-tool-use-2025-11-20");
-    expect(betaFlags).toContain("effort-2025-11-24");
-  });
-
-  it("omits heavy-agent beta flags for claude-haiku-4-5-20251001", () => {
-    const executor = new DefaultExecutor("claude");
-    const headers = executor.buildHeaders({ apiKey: "sk-test" }, true, undefined, "claude-haiku-4-5-20251001");
-    const betaFlags = headers["Anthropic-Beta"].split(",").map(s => s.trim());
-    expect(betaFlags).not.toContain("advanced-tool-use-2025-11-20");
-    expect(betaFlags).not.toContain("effort-2025-11-24");
-    expect(betaFlags).toContain("claude-code-20250219");
-  });
-
-  it("omits heavy-agent beta flags for claude-fable-5", () => {
-    const executor = new DefaultExecutor("claude");
-    const headers = executor.buildHeaders({ apiKey: "sk-test" }, true, undefined, "claude-fable-5");
-    const betaFlags = headers["Anthropic-Beta"].split(",").map(s => s.trim());
-    expect(betaFlags).not.toContain("advanced-tool-use-2025-11-20");
-    expect(betaFlags).not.toContain("effort-2025-11-24");
-  });
-
-  it("sets x-api-key auth when apiKey is provided", () => {
-    const executor = new DefaultExecutor("claude");
-    const headers = executor.buildHeaders({ apiKey: "sk-live-key" }, true);
-    expect(headers["x-api-key"]).toBe("sk-live-key");
-    expect(headers["Authorization"]).toBeUndefined();
-  });
-
-  it("sets Bearer Authorization when only accessToken is provided", () => {
-    const executor = new DefaultExecutor("claude");
-    const headers = executor.buildHeaders({ accessToken: "tok-abc" }, true);
-    expect(headers["Authorization"]).toBe("Bearer tok-abc");
+  it("uses Bearer auth for an OAuth credential without an API key", () => {
+    const headers = executor().buildHeaders(credentials(official, { apiKey: undefined, accessToken: "synthetic-access" }), true);
+    expect(headers.Authorization).toBe("Bearer synthetic-access");
     expect(headers["x-api-key"]).toBeUndefined();
   });
 
-  it("includes Accept: text/event-stream when stream=true", () => {
-    const executor = new DefaultExecutor("claude");
-    const headers = executor.buildHeaders({ apiKey: "k" }, true);
-    expect(headers["Accept"]).toBe("text/event-stream");
+  it.each([true, false])("sets the SSE Accept header only when stream=%s", (stream) => {
+    const headers = executor().buildHeaders(credentials(), stream);
+    expect(headers.Accept).toBe(stream ? "text/event-stream" : undefined);
   });
 
-  it("omits Accept: text/event-stream when stream=false", () => {
-    const executor = new DefaultExecutor("claude");
-    const headers = executor.buildHeaders({ apiKey: "k" }, false);
-    expect(headers["Accept"]).toBeUndefined();
-  });
-
-  it("does not throw when no model is given", () => {
-    const executor = new DefaultExecutor("claude");
-    expect(() => executor.buildHeaders({ apiKey: "sk" }, false)).not.toThrow();
-  });
-
-  it("sets x-claude-code-session-id from metadata.user_id on Claude OAuth", () => {
-    const executor = new DefaultExecutor("claude");
-    const headers = executor.buildHeaders(
-      { accessToken: "sk-ant-oat-test-token" },
-      true,
-      undefined,
-      "claude-opus-5",
-      {
-        metadata: {
-          user_id: '{"device_id":"d","account_uuid":"a","session_id":"sess-abc"}',
-        },
-      }
-    );
-    expect(headers["x-claude-code-session-id"]).toBe("sess-abc");
-  });
-
-  it("omits x-claude-code-session-id for non-OAuth API keys", () => {
-    const executor = new DefaultExecutor("claude");
-    const headers = executor.buildHeaders(
-      { apiKey: "sk-ant-api03-xxx" },
-      true,
-      undefined,
-      "claude-opus-5",
-      {
-        metadata: {
-          user_id: '{"device_id":"d","account_uuid":"a","session_id":"sess-abc"}',
-        },
-      }
-    );
+  it("does not inject a retired first-party session fingerprint into a gateway", () => {
+    const headers = executor().buildHeaders(credentials(), true, undefined, "claude-opus-5", {
+      metadata: { user_id: '{"session_id":"synthetic-session"}' },
+    });
     expect(headers["x-claude-code-session-id"]).toBeUndefined();
   });
 });
 
-// ─── anthropic-compatible header stripping ────────────────────────────────────
-
-describe("DefaultExecutor.buildHeaders() — anthropic-compatible stripping", () => {
-  let DefaultExecutor;
-
-  beforeEach(async () => {
-    vi.resetModules();
-    const mod = await import("open-sse/executors/default.js");
-    DefaultExecutor = mod.DefaultExecutor || mod.default;
-  });
-
-  it("strips x-app and anthropic-dangerous-direct-browser-access for non-Anthropic host", () => {
-    const executor = new DefaultExecutor("anthropic-compatible-custom");
-    const headers = executor.buildHeaders(
-      {
-        apiKey: "key",
-        providerSpecificData: { baseUrl: "https://myproxy.example.com/v1" },
-      },
-      true
-    );
-
+describe("DefaultExecutor.buildHeaders — anthropic-compatible stripping", () => {
+  it("strips first-party identity headers for a non-Anthropic host", () => {
+    const headers = executor().buildHeaders(credentials(), true);
     expect(headers["x-app"]).toBeUndefined();
     expect(headers["X-App"]).toBeUndefined();
     expect(headers["anthropic-dangerous-direct-browser-access"]).toBeUndefined();
     expect(headers["Anthropic-Dangerous-Direct-Browser-Access"]).toBeUndefined();
+    expect(headers["X-Gateway"]).toBe("preserve");
+    expect(headers["x-api-key"]).toBe("synthetic-api-key");
+    expect(headers.Authorization).toBe("Bearer synthetic-api-key");
   });
 
-  it("removes claude-code-20250219 from anthropic-beta for non-Anthropic host", () => {
-    const executor = new DefaultExecutor("anthropic-compatible-custom");
-    const headers = executor.buildHeaders(
-      {
-        apiKey: "key",
-        providerSpecificData: { baseUrl: "https://myproxy.example.com/v1" },
-      },
-      true
-    );
-
-    const betaVal = headers["anthropic-beta"] || headers["Anthropic-Beta"] || "";
-    expect(betaVal).not.toContain("claude-code-20250219");
+  it("removes only the first-party beta and preserves other declared flags", () => {
+    const flags = betas(executor().buildHeaders(credentials(), false));
+    expect(flags).not.toContain("claude-code-20250219");
+    expect(flags).toContain("interleaved-thinking-2025-05-14");
   });
 
-  it("keeps other beta flags intact after stripping", () => {
-    const executor = new DefaultExecutor("anthropic-compatible-custom");
-    // The static CLAUDE_API_HEADERS used by anthropic-compatible providers include
-    // 'interleaved-thinking-2025-05-14' — check it survives stripping
-    const headers = executor.buildHeaders(
-      {
-        apiKey: "key",
-        providerSpecificData: { baseUrl: "https://myproxy.example.com/v1" },
-      },
-      false
-    );
-
-    const betaVal = headers["anthropic-beta"] || headers["Anthropic-Beta"] || "";
-    // If any beta value remains it should not be empty and should not have the stripped value
-    if (betaVal) {
-      expect(betaVal).not.toContain("claude-code-20250219");
-    }
+  it.each([official, ""])("keeps official-host headers for baseUrl=%s", (baseUrl) => {
+    const headers = executor().buildHeaders(credentials(baseUrl), true);
+    expect(headers["Anthropic-Version"]).toBe(ANTHROPIC_API_VERSION);
+    expect(headers["X-App"]).toBe("cli");
+    expect(headers["anthropic-dangerous-direct-browser-access"]).toBe("true");
+    expect(betas(headers)).toContain("claude-code-20250219");
   });
 
-  it("does NOT strip headers when baseUrl is api.anthropic.com", () => {
-    const executor = new DefaultExecutor("anthropic-compatible-official");
-    const headers = executor.buildHeaders(
-      {
-        apiKey: "key",
-        providerSpecificData: { baseUrl: "https://api.anthropic.com/v1" },
-      },
-      true
-    );
-
-    // No stripping — anthropic-version should survive
-    const hasVersion =
-      headers["Anthropic-Version"] || headers["anthropic-version"];
-    expect(hasVersion).toBeDefined();
+  it("sends model-required context-management beta on a custom host without first-party identity", () => {
+    const flags = betas(executor().buildHeaders(credentials(), true, undefined, "claude-opus-5"));
+    expect(flags).toContain("context-management-2025-06-27");
+    expect(flags).not.toContain("claude-code-20250219");
   });
 
-  it("does NOT strip headers when baseUrl is empty (defaults to Anthropic)", () => {
-    const executor = new DefaultExecutor("anthropic-compatible-official");
-    const headers = executor.buildHeaders(
-      {
-        apiKey: "key",
-        providerSpecificData: {},
-      },
-      true
-    );
-
-    const hasVersion =
-      headers["Anthropic-Version"] || headers["anthropic-version"];
-    expect(hasVersion).toBeDefined();
-  });
-
-  // A node fronting Anthropic (rotating multi-account proxy, corporate gateway)
-  // needs the same beta flags the `claude` provider sends. Without
-  // context-management-2025-06-27 upstream answers HTTP 400
-  // "context_management: Extra inputs are not permitted" and the combo falls
-  // through to the next model without anyone noticing.
-  it("sends context-management beta for a Claude model on a custom host", () => {
-    const executor = new DefaultExecutor("anthropic-compatible-custom");
-    const headers = executor.buildHeaders(
-      {
-        apiKey: "key",
-        providerSpecificData: { baseUrl: "https://myproxy.example.com/v1" },
-      },
-      true,
-      undefined,
-      "claude-opus-5"
-    );
-
-    const betaFlags = (headers["Anthropic-Beta"] || headers["anthropic-beta"] || "")
-      .split(",").map(s => s.trim());
-    expect(betaFlags).toContain("context-management-2025-06-27");
-    // The first-party identity flag is still stripped for a non-Anthropic host.
-    expect(betaFlags).not.toContain("claude-code-20250219");
-  });
-
-  it("gates the beta flags on the model id, not the provider prefix", () => {
-    const executor = new DefaultExecutor("anthropic-compatible-custom");
-    const headers = executor.buildHeaders(
-      {
-        apiKey: "key",
-        providerSpecificData: { baseUrl: "https://myproxy.example.com/v1" },
-      },
-      true,
-      undefined,
-      "kimi-k3"
-    );
-
-    const betaVal = headers["Anthropic-Beta"] || headers["anthropic-beta"] || "";
-    expect(betaVal).not.toContain("context-management-2025-06-27");
+  it("gates model-specific betas on the model rather than the provider prefix", () => {
+    const flags = betas(executor().buildHeaders(credentials(), true, undefined, "kimi-k3"));
+    expect(flags).not.toContain("context-management-2025-06-27");
   });
 });
 
-// ─── proxyFetch anthropicFetch routing ────────────────────────────────────────
-
-describe("proxyAwareFetch — api.anthropic.com routing", () => {
+describe("proxyAwareFetch — native transport while optional TLS spoofing is disabled", () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
-  it("routes api.anthropic.com to gotScraping (non-streaming) and returns ok response", async () => {
-    // Mock got-scraping before module load
-    vi.doMock("got-scraping", () => {
-      const mockGotScraping = vi.fn().mockResolvedValue({
-        statusCode: 200,
-        statusMessage: "OK",
-        headers: { "content-type": "application/json" },
-        rawBody: Buffer.from(JSON.stringify({ id: "msg_test" })),
-      });
-      mockGotScraping.stream = vi.fn();
-      return { gotScraping: mockGotScraping };
-    });
-
+  it.each([
+    ["https://api.anthropic.com/v1/messages", false],
+    ["https://api.anthropic.com/v1/messages", true],
+    ["https://openrouter.ai/api/v1/chat/completions", false],
+  ])("forwards %s stream=%s through mocked native fetch", async (url, stream) => {
+    const response = new Response(JSON.stringify({ id: "synthetic-response" }), { status: 200 });
+    const nativeFetch = vi.fn().mockResolvedValue(response);
+    vi.stubGlobal("fetch", nativeFetch);
+    vi.stubEnv("NO_PROXY", "*");
     vi.resetModules();
-    const { proxyAwareFetch } = await import("open-sse/utils/proxyFetch.js");
-    const { gotScraping } = await import("got-scraping");
-
-    const res = await proxyAwareFetch("https://api.anthropic.com/v1/messages", {
+    const { proxyAwareFetch } = await vi.importActual("../../open-sse/utils/proxyFetch.js");
+    const options = {
       method: "POST",
-      // No Accept: text/event-stream → non-streaming path
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: "claude-3-5-sonnet-20241022", messages: [] }),
-    });
-
-    expect(gotScraping).toHaveBeenCalledOnce();
-    expect(res.ok).toBe(true);
-    expect(res.status).toBe(200);
-    const data = await res.json();
-    expect(data.id).toBe("msg_test");
+      headers: { "Content-Type": "application/json", ...(stream ? { Accept: "text/event-stream" } : {}) },
+      body: JSON.stringify({ model: "synthetic-model", messages: [] }),
+    };
+    const result = await proxyAwareFetch(url, options);
+    expect(nativeFetch).toHaveBeenCalledExactlyOnceWith(url, options);
+    expect(result).toBe(response);
+    expect(await result.json()).toEqual({ id: "synthetic-response" });
   });
 
-  it("falls back gracefully when got-scraping throws on non-streaming path", async () => {
-    vi.doMock("got-scraping", () => {
-      const fn = vi.fn().mockRejectedValue(new Error("TLS error"));
-      fn.stream = vi.fn();
-      return { gotScraping: fn };
-    });
-
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      headers: new Headers(),
-      body: null,
-      text: async () => "{}",
-      json: async () => ({}),
-    });
-
+  it("propagates a native transport failure without an unmocked fallback", async () => {
+    const nativeFetch = vi.fn().mockRejectedValue(new Error("synthetic native failure"));
+    vi.stubGlobal("fetch", nativeFetch);
+    vi.stubEnv("NO_PROXY", "*");
     vi.resetModules();
-    const { proxyAwareFetch } = await import("open-sse/utils/proxyFetch.js");
-
-    const res = await proxyAwareFetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-    });
-
-    expect(res.ok).toBe(true);
-    globalThis.fetch = originalFetch;
-  });
-
-  it("does NOT route non-Anthropic hosts through gotScraping", async () => {
-    const gotScrapingMock = vi.fn();
-    vi.doMock("got-scraping", () => ({ gotScraping: gotScrapingMock }));
-
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      headers: new Headers(),
-      body: null,
-      text: async () => "{}",
-      json: async () => ({}),
-    });
-
-    vi.resetModules();
-    const { proxyAwareFetch } = await import("open-sse/utils/proxyFetch.js");
-
-    await proxyAwareFetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-    });
-
-    expect(gotScrapingMock).not.toHaveBeenCalled();
+    const { proxyAwareFetch } = await vi.importActual("../../open-sse/utils/proxyFetch.js");
+    await expect(proxyAwareFetch("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" }))
+      .rejects.toThrow("synthetic native failure");
+    expect(nativeFetch).toHaveBeenCalledOnce();
   });
 });

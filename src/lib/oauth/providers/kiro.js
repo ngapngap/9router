@@ -32,8 +32,7 @@ const kiro = {
     });
 
     if (!registerRes.ok) {
-      const error = await registerRes.text();
-      throw new Error(`Client registration failed: ${error}`);
+      throw new Error(`Client registration failed (HTTP ${registerRes.status})`);
     }
 
     const clientInfo = await registerRes.json();
@@ -53,8 +52,7 @@ const kiro = {
     });
 
     if (!deviceRes.ok) {
-      const error = await deviceRes.text();
-      throw new Error(`Device authorization failed: ${error}`);
+      throw new Error(`Device authorization failed (HTTP ${deviceRes.status})`);
     }
 
     const deviceData = await deviceRes.json();
@@ -97,8 +95,7 @@ const kiro = {
     try {
       data = await response.json();
     } catch (e) {
-      const text = await response.text();
-      data = { error: "invalid_response", error_description: text };
+      data = { error: "invalid_response" };
     }
 
     // AWS SSO OIDC returns camelCase
