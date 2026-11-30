@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 let testApi;
 try {
@@ -14,6 +15,7 @@ try {
 const { afterEach, describe, it } = testApi;
 
 const require = createRequire(import.meta.url);
+const cliPackage = require("../../cli/package.json");
 const {
   assertRequiredApiArtifacts,
   copyStandaloneBuild,
@@ -93,6 +95,48 @@ describe("CLI build server artifacts", () => {
         fs.readFileSync(path.join(packagedServer, "chunks/anthropic-provider.js"), "utf8"),
         "anthropic chunk",
       );
+    });
+
+    it(`resolves consumer-installed wreq above the ${name} app without bundling a host binding`, async () => {
+      assert.equal(cliPackage.optionalDependencies?.["wreq-js"], "^3.2.0");
+      assert.equal(cliPackage.dependencies?.["wreq-js"], undefined);
+      assert.equal(cliPackage.devDependencies?.["wreq-js"], undefined);
+
+      const root = createTempDir();
+      const appDir = path.join(root, "source", "9router");
+      const buildDistDir = path.join(appDir, ".next-cli-build");
+      const installedCli = path.join(root, "node_modules", "9router");
+      const cliAppDir = path.join(installedCli, "app");
+      const standaloneDir = standalonePath(appDir, buildDistDir);
+      writeFixture(standaloneDir, "server.js", "standalone server");
+      copyStandaloneBuild(appDir, buildDistDir, cliAppDir);
+
+      // npm installs optional dependencies for the consumer, not the build host.
+      // The fixture deliberately names a non-host binding and never loads a .node file.
+      const bindingName = "@wreq-js/binding-linux-arm64-musl";
+      writeFixture(installedCli, "node_modules/wreq-js/package.json", JSON.stringify({
+        name: "wreq-js",
+        version: "3.2.0",
+        main: "dist/index.cjs",
+        exports: { ".": "./dist/index.cjs" },
+      }));
+      writeFixture(installedCli, "node_modules/wreq-js/dist/index.cjs",
+        `module.exports = require(${JSON.stringify(bindingName)});`);
+      writeFixture(installedCli, `node_modules/${bindingName}/package.json`, JSON.stringify({
+        name: bindingName,
+        main: "index.cjs",
+      }));
+      writeFixture(installedCli, `node_modules/${bindingName}/index.cjs`,
+        'module.exports = "consumer platform binding";');
+      const entry = writeFixture(cliAppDir, ".next-cli-build/server/chunks/transport.mjs",
+        'import transport from "wreq-js"; export default transport;');
+      const fromApp = createRequire(entry);
+
+      assert.equal(fromApp.resolve("wreq-js"), path.join(installedCli, "node_modules/wreq-js/dist/index.cjs"));
+      assert.equal(fromApp("wreq-js"), "consumer platform binding");
+      assert.equal((await import(pathToFileURL(entry).href)).default, "consumer platform binding");
+      assert.equal(fs.existsSync(path.join(cliAppDir, "node_modules/wreq-js")), false);
+      assert.equal(fs.existsSync(path.join(cliAppDir, "node_modules/@wreq-js")), false);
     });
   }
 

@@ -37,7 +37,7 @@
 
 ## ⚡ Quick Start
 
-**Option 1 — npm (recommended for desktop):**
+**Option 1 — npm (recommended for desktop; requires Node.js ≥22.13.0):**
 
 ```bash
 npm install -g 9router

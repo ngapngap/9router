@@ -2,185 +2,144 @@
 
   <img src="./images/9router.png" alt="9Router Dashboard" width="220"/>
 
-  # 9Router
+  # 9Router — slim
 
-  ### Một endpoint cho mọi AI provider — không bao giờ ngừng code.
+  ### Một gateway gọn cho chat, coding và vision input.
 
-  <p>
-    <strong>40+ providers · 100+ models · RTK tiết kiệm 20–40% tokens</strong><br/>
-    <sub>Subscription → Cheap → Free · Tự động fallback · Một endpoint OpenAI-compatible cho mọi CLI tool</sub>
-  </p>
-
-  <p>
-    <a href="https://github.com/ngapngap/9router/releases"><img src="https://img.shields.io/badge/Release-latest-blue" alt="Release"/></a>
-    <a href="https://github.com/ngapngap/9router/actions/workflows/docker-master.yml"><img src="https://img.shields.io/badge/CI-passing-green" alt="CI"/></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow" alt="License MIT"/></a>
-  </p>
-
-  <p>
-    <a href="#quick-start">⚡ Quick Start</a> ·
-    <a href="#providers">🌐 Providers</a> ·
-    <a href="#features">💡 Tính năng</a> ·
-    <a href="#docs">📖 Tài liệu</a>
-  </p>
+  **16 provider registries · OpenAI/Anthropic-compatible nodes · RTK · Combo/account fallback**
 
 </div>
 
----
+> [!IMPORTANT]
+> README này mô tả **source branch `slim`** của fork [ngapngap/9router](https://github.com/ngapngap/9router), dựa trên [decolua/9router](https://github.com/decolua/9router). Không mặc định image `ghcr.io/ngapngap/9router:latest` hoặc bản npm đã phát hành chứa các thay đổi slim; hãy build từ đúng branch này.
 
-> [!NOTE]
-> Đây là **fork ngapngap/9router** của [decolua/9router](https://github.com/decolua/9router). Ngoài các provider của upstream, fork này bổ sung thêm:
-> - `autoclaw` — **AutoClaw** (OAuth)
-> - `workbuddy` · `workbuddy-ai` — **WorkBuddy & WorkBuddy AI** (OAuth)
+## Phạm vi slim
 
----
+**Giữ lại:** dashboard cấu hình gateway; `/v1/chat/completions`, `/v1/messages`, `/v1/responses`; streaming/non-streaming, tool calls và **ảnh đầu vào trong hội thoại** khi model/upstream hỗ trợ. Core translators (OpenAI, Anthropic/Claude, Responses, Gemini và các format nội bộ), RTK token saver, combos, multi-account fallback, OAuth/API keys, token refresh, quota/usage tracking và outbound proxy pools vẫn được giữ.
 
-## 🤔 Vì sao cần 9Router?
+**Không cung cấp trong slim:** browser automation/headless runtime, MITM, các API media riêng (image/video/audio/embedding/search), SSO, tunnel, cloud sync, Headroom/PXPIPE và các trang debug/translator playground. Vision input không phải API sinh ảnh. Client như Claude Code/Codex vẫn có thể dùng endpoint tương thích; điều đó không khôi phục provider registry đã bỏ.
 
-| ❌ Vấn đề | ✅ Giải pháp |
-|---|---|
-| Subscription hết hạn không dùng hết quota | Theo dõi quota realtime, dùng hết trước khi reset |
-| Rate limit dừng bạn giữa chừng | Fallback 3 tầng: Subscription → Cheap → Free |
-| Tool outputs đốt token (git diff, grep, ls…) | **RTK Token Saver** nén trước khi gửi LLM — tiết kiệm 20–40% input tokens |
-| API đắt, chuyển provider thủ công | **Combos** — một tên gọi nhiều model, tự chuyển khi lỗi/hết quota |
-| Mỗi CLI tool một format | **Format translation** — một endpoint `/v1` cho mọi tool |
+## Quick Start
 
----
+### 1. Từ source
 
-## ⚡ Quick Start
-
-### 1. Chạy
-
-**Docker (khuyên dùng):**
+Cần **Node.js ≥22.13.0** (bản pin trong [`.nvmrc`](.nvmrc): 22.23.4). Chạy từ checkout branch `slim`:
 
 ```bash
-docker pull ghcr.io/ngapngap/9router:latest
-docker run -d --name 9router -p 20128:20128 -v "$HOME/.9router:/app/data" -e DATA_DIR=/app/data ghcr.io/ngapngap/9router:latest
-```
-
-**Từ source:**
-
-```bash
-cp .env.example .env   # sửa JWT_SECRET + INITIAL_PASSWORD
+cp .env.example .env   # đổi JWT_SECRET, INITIAL_PASSWORD và DATA_DIR trước khi chạy
 npm install
-PORT=20128 NEXT_PUBLIC_BASE_URL=http://localhost:20128 npm run dev
+npm run dev -- --port 20128
 ```
 
-> Dashboard: `http://localhost:20128/dashboard` · API: `http://localhost:20128/v1`
+Dashboard: `http://localhost:20128/dashboard` · API: `http://localhost:20128/v1`.
 
-### 2. Kết nối provider
+Production dùng standalone wrapper để giữ kiểm tra địa chỉ IP:
 
-Dashboard → **Providers** → chọn provider → login / dán API key. Xong.
-
-### 3. Trỏ CLI tool về 9Router
-
+```bash
+npm run build
+PORT=20128 HOSTNAME=0.0.0.0 node .next/standalone/custom-server.js
 ```
+
+### 2. Docker từ branch slim
+
+Build image riêng từ checkout này, không kéo `:latest` để kiểm chứng slim:
+
+```bash
+docker build -t 9router:slim .
+docker run -d --name 9router -p 20128:20128 \
+  --env-file .env -v "$HOME/.9router:/app/data" -e DATA_DIR=/app/data \
+  9router:slim
+```
+
+[Dockerfile](Dockerfile) dùng Node 22.23.4 Alpine. Đây là hướng dẫn tự build, không phải thông báo đã publish/deploy image slim.
+
+### 3. Kết nối provider và CLI tool
+
+Dashboard → **Providers** → chọn provider rồi login/dán API key; hoặc tạo OpenAI/Anthropic-compatible node với base URL và prefix riêng. Dashboard → **CLI Tools** có cấu hình cho client tương thích.
+
+```text
 Endpoint : http://localhost:20128/v1
 API Key  : [copy từ dashboard]
-Model    : kr/claude-sonnet-4.5   (hoặc tên combo của bạn)
+Model    : kr/claude-sonnet-4.5   # hoặc prefix/model hay tên combo đã cấu hình
 ```
 
-Ví dụ combo free:
+Giới hạn, giá và khả năng model phụ thuộc upstream; không có cam kết quota/free tier cố định.
 
-```
-free-forever
-  1. kr/claude-sonnet-4.5   # Kiro free
-  2. kr/glm-5
-  3. oc/<auto>              # OpenCode Free, không cần auth
-```
-→ **$0/tháng + RTK tiết kiệm 20–40% tokens.**
+## Providers
 
----
+Đúng **16 registries tích hợp** trong [registry index](open-sse/providers/registry/index.js):
 
-## 🌐 Providers
-
-### 🔐 OAuth (subscription)
-
-Claude Code · Codex · GitHub Copilot · Cursor · Antigravity · Kimchi · **AutoClaw** · **WorkBuddy / WorkBuddy AI**
-
-### 🆓 Free
-
-| Provider | Ghi chú |
+| Provider | Registry ID |
 |---|---|
-| **Kiro AI** | Claude 4.5 + GLM-5 + MiniMax · ~50 credits/tháng free |
-| **OpenCode Free** | Không cần auth, model tự fetch |
-| **Vertex AI** | $300 credits cho GCP account mới |
+| AutoClaw | `autoclaw` |
+| Cerebras | `cerebras` |
+| Fireworks AI | `fireworks` |
+| GLM (China) | `glm-cn` |
+| Zai GLM Coding | `glm` |
+| Kilo Code | `kilocode` |
+| Kimi | `kimi` |
+| Kiro AI | `kiro` |
+| NVIDIA NIM | `nvidia` |
+| Ollama Cloud | `ollama` |
+| OpenCode Go | `opencode-go` |
+| OpenCode Zen | `opencode-zen` |
+| OpenCode Free | `opencode` |
+| OpenRouter | `openrouter` |
+| WorkBuddy AI | `workbuddy-ai` |
+| WorkBuddy | `workbuddy` |
 
-### 🔑 API key (40+)
+Ngoài danh sách cố định này, **dynamic OpenAI-compatible** nodes hỗ trợ Chat Completions hoặc Responses; **dynamic Anthropic-compatible** nodes hỗ trợ Messages. Model mang tên OpenAI/Anthropic/Gemini qua aggregator không đồng nghĩa có registry đăng nhập trực tiếp cho các provider đó.
 
-OpenRouter · GLM · Kimi · MiniMax · OpenAI · Anthropic · Gemini · DeepSeek · Groq · xAI · Mistral · Together · Fireworks · Cerebras · Cohere · NVIDIA · SiliconFlow · … + mọi endpoint OpenAI/Anthropic-compatible tự host.
+## Tính năng giữ lại
 
-### 🛠️ CLI tools hỗ trợ
-
-Claude Code · Codex · Cursor · OpenClaw · Cline · Continue · Roo · Kilo Code · OpenCode · Antigravity · Continue · Copilot · Qwen Code · DeepSeek TUI · Droid · jcode · …
-
-> Xem danh sách + nút Apply 1-click trong dashboard → **CLI Tools**.
-
----
-
-## 💡 Tính năng
-
-| Tính năng | Gì vậy? |
+| Tính năng | Phạm vi |
 |---|---|
-| 🚀 **RTK Token Saver** | Nén `tool_result` trước khi gửi LLM — **−20–40% input tokens**. Bỏ qua 1 request: header `X-9Router-Token-Saver: off` |
-| 🧠 **Headroom** | Proxy `/v1/compress` ngoài để nén thêm context |
-| 🪨 **Caveman / Ponytail** | Prompt khiến LLM trả lời ngắn gọn / code tối thiểu — **−65% output tokens** |
-| 🎯 **Combos + 3-Tier Fallback** | Subscription → Cheap → Free, tự chuyển khi hết quota hoặc lỗi |
-| 📊 **Quota Tracking realtime** | Token count + đếm ngược reset (5h / daily / weekly) |
-| 🔄 **Format Translation** | OpenAI ↔ Claude ↔ Gemini ↔ Cursor ↔ Kiro ↔ Vertex… |
-| 👥 **Multi-Account** | Nhiều account/provider, tự round-robin / fallback |
-| 🔄 **Auto Token Refresh** | OAuth token tự refresh, không cần login lại |
-| 💾 **Cloud Sync** | Đồng bộ config nhiều thiết bị |
-| 🏠 **Self-hosted STT/TTS/Embedding** | whisper.cpp, llama.cpp, vLLM… qua `/v1/audio/*` & `/v1/embeddings` |
+| RTK Token Saver | Nén tool results trước khi gửi upstream; bỏ qua một request bằng `X-9Router-Token-Saver: off` |
+| Combos + fallback | Nhiều model/account, chuyển khi lỗi hoặc hết quota |
+| Quota & usage | Thống kê và reset windows theo dữ liệu provider hỗ trợ |
+| Core translators | Format conversion, tool calls/thinking và SSE; không đồng nghĩa bật lại provider đã bỏ |
+| OAuth/API keys | Quản lý credentials và tự refresh cho provider được giữ |
+| Outbound proxy pools | HTTP/SOCKS proxy cho upstream, tách biệt reverse proxy bảo vệ dashboard |
 
----
+### SQLite và optional TLS transport
 
-## 🚀 Deploy
+State/usage lưu SQLite theo `DATA_DIR` (mặc định `~/.9router`). Bun dùng `bun:sqlite`; Node dùng optional `better-sqlite3` rồi built-in `node:sqlite` (Node ≥24 bỏ qua `better-sqlite3` để tránh native crash). Node ≥22.13 có SQLite không cần experimental flag; **không còn SQL.js/pure-JS fallback**.
 
-| Cách | Lệnh |
+`wreq-js` là **optional native TLS transport** cho OpenCode. Cài ở bước chuẩn bị dependency; deployment phải có cả package và native binding `@wreq-js` đúng OS/CPU/libc. Postbuild standalone sao chép các package đã cài; Docker build trên Alpine lấy binding musl. Loader chỉ đọc package đã triển khai hoặc thư mục runtime do operator chuẩn bị — **không chạy npm install, không download package/browser lúc xử lý request**.
+
+### Root và CLI là hai package khác nhau
+
+Root [package.json](package.json) (`9router-app`, private) build dashboard/gateway. Launcher [CLI package](cli/package.json) được publish riêng tên `9router`, có version/build riêng; `npm run cli:pack` build + đóng gói từ source. CLI khai báo optional `wreq-js` để máy cài CLI chọn binding phù hợp, không dựa vào binary của máy build. Xem [CLI README](cli/README.md) cho launcher/tray; bản npm đã publish không mặc định là slim.
+
+## Credentials, IP và vận hành an toàn
+
+Xem contract hiện tại trong [`.env.example`](.env.example):
+
+| Biến | Lưu ý |
 |---|---|
-| Docker | `docker run -d -p 20128:20128 -v "$HOME/.9router:/app/data" -e DATA_DIR=/app/data ghcr.io/ngapngap/9router:latest` |
-| Source (production) | `npm run build` rồi `PORT=20128 HOSTNAME=0.0.0.0 npm run start` |
-| VPS + PM2 | `pm2 start npm --name 9router -- start` |
+| `JWT_SECRET` | Đổi thành secret ngẫu nhiên dài để ký session cookie |
+| `INITIAL_PASSWORD` | Đổi trước khi chạy; không dùng mật khẩu mặc định `123456` |
+| `API_KEY_SECRET` / `MACHINE_ID_SALT` | Dùng secret riêng; không đưa credentials vào log hoặc commit |
+| `DATA_DIR` | Thư mục SQLite có quyền ghi; backup trước khi migration, không dùng DB thật cho test |
+| `PORT` | Ví dụ/container dùng `20128`; root dev script mặc định `20127` nếu không override |
+| `REQUIRE_API_KEY` / `AUTH_COOKIE_SECURE` | Bật API-key enforcement và secure cookie phù hợp khi đưa qua HTTPS/public reverse proxy |
 
-Biến môi trường quan trọng (xem [`.env.example`](.env.example)):
+Giữ [custom-server.js](custom-server.js) làm production entrypoint: lấy IP từ TCP peer, loại header giả mạo và chỉ nhận forwarding IP từ reverse proxy loopback. Reverse proxy phải ghi đè header forwarding của client. Không bỏ dashboard authentication, không expose trực tiếp `.env`, SQLite hoặc token backup. Các biến cloud sync/tunnel/SSO cũ không bật lại tính năng đã bỏ.
 
-| Biến | Ghi chú |
+## Tài liệu
+
+| Tài liệu | Nội dung |
 |---|---|
-| `JWT_SECRET` | **Bắt buộc đổi** — secret ký session cookie |
-| `INITIAL_PASSWORD` | **Bắt buộc đổi** — password login đầu tiên (mặc định `123456`) |
-| `DATA_DIR` | Nơi lưu SQLite (mặc định `~/.9router`) |
-| `PORT` | Cổng service (mặc định `20128` trong ví dụ) |
-| `BASE_URL` / `CLOUD_URL` | Cho cloud sync scheduler |
+| [CLAUDE.md](CLAUDE.md) | Phạm vi slim, lệnh phát triển và lưu ý kiểm thử |
+| [Engine guide](open-sse/AGENTS.md) | Routing/translation và quy ước sửa engine |
+| [Architecture](docs/ARCHITECTURE.md) | Bối cảnh kiến trúc upstream; có phần cũ/đã bỏ, không phải contract runtime slim |
+| [Changelog](CHANGELOG.md) | Lịch sử thay đổi |
 
----
+## Acknowledgments & License
 
-## 📖 Tài liệu
+- [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) — nguồn cảm hứng cho port JavaScript.
+- [RTK](https://github.com/rtk-ai/rtk) — ý tưởng token saver được port sang JavaScript.
+- [Caveman](https://github.com/JuliusBrussee/caveman) / [Ponytail](https://github.com/DietrichGebert/ponytail) — nguồn cho các prompt hooks tùy chọn vẫn được giữ.
+- MIT License — xem [LICENSE](LICENSE).
 
-| File | Nội dung |
-|---|---|
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Kiến trúc: vòng đời request, combo/account fallback, OAuth+refresh, cloud sync, data model |
-| [`open-sse/AGENTS.md`](open-sse/AGENTS.md) | Engine routing/translation — cách thêm provider/executor/translator |
-| [`CHANGELOG.md`](CHANGELOG.md) | Lịch sử release |
-| [`.env.example`](.env.example) | Contract biến môi trường |
-
----
-
-## 🙏 Acknowledgments
-
-- **[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)** — bản Go gốc truyền cảm hứng cho port JS này.
-- **[RTK](https://github.com/rtk-ai/rtk)** — Rust token-saver, 9Router port sang JS → **−20–40% input tokens**.
-- **[Caveman](https://github.com/JuliusBrussee/caveman)** by [@JuliusBrussee](https://github.com/JuliusBrussee) — prompt "few token do trick" → **−65% output tokens**.
-- **[Ponytail](https://github.com/DietrichGebert/ponytail)** by [@DietrichGebert](https://github.com/DietrichGebert) — "lazy senior dev" → ít token, ít code hơn.
-
----
-
-## 📄 License
-
-MIT License — xem [LICENSE](LICENSE).
-
----
-
-<div align="center">
-  <sub>Fork ngapngap/9router · Dựa trên <a href="https://github.com/decolua/9router">decolua/9router</a> · Phần mềm free, không thu phí — bạn chỉ trả cho provider bạn dùng trực tiếp</sub>
-</div>
+Fork ngapngap/9router dựa trên decolua/9router. Bạn chỉ trả cho provider dùng trực tiếp; giá/quota do provider quyết định.

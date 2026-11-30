@@ -87,7 +87,7 @@ describe("driver binds NUL-containing strings safely", () => {
     const { getAdapter } = await import("@/lib/db/driver.js");
     const db = await getAdapter();
 
-    expect(["better-sqlite3", "node:sqlite", "sql.js", "bun:sqlite"]).toContain(db.driver);
+    expect(["better-sqlite3", "node:sqlite", "bun:sqlite"]).toContain(db.driver);
     expect(typeof db.exec).toBe("function");
     expect(typeof db.transaction).toBe("function");
   });

@@ -1,92 +1,88 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for work on this repository's **source branch `slim`**. Published Docker `:latest` and npm releases are not evidence that slim changes have shipped.
 
 ## What this is
 
-9Router (`9router-app`) — a local AI routing gateway + Next.js dashboard. It exposes one OpenAI-compatible endpoint (`/v1/*`) and routes traffic across 40+ upstream providers with format translation, model-combo fallback, multi-account fallback, OAuth/API-key credential management, token refresh, quota/usage tracking, and optional cloud sync.
+9Router is a local AI chat/coding gateway + Next.js dashboard. It retains `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, streaming/non-streaming, tool calls and vision input where the model supports it; core translators, RTK, combo/account fallback, OAuth/API-key credentials, refresh, quota/usage tracking and outbound proxy pools remain.
 
-Two published artifacts live in this one repo:
-- The **dashboard + gateway** (root `package.json`, `9router-app`) — the Next.js server that does the actual routing.
-- The **CLI launcher** (`cli/`, published to npm as `9router`) — a separate package that installs/starts the server and manages the tray. It has its own `package.json`, version, and build.
+Exactly **16 built-in registries** remain: `autoclaw`, `cerebras`, `fireworks`, `glm-cn`, `glm`, `kilocode`, `kimi`, `kiro`, `nvidia`, `ollama`, `opencode-go`, `opencode-zen`, `opencode`, `openrouter`, `workbuddy-ai`, `workbuddy`. Dynamic OpenAI-compatible nodes (Chat Completions/Responses) and Anthropic-compatible nodes (Messages) remain separate from this fixed list. Generic translator formats are intentionally broader than the retained provider registry.
 
-The code lives in `src/` (Next.js app + dashboard/compat APIs), `open-sse/` (the provider-agnostic routing/translation engine), `cli/` (the launcher package), and `tests/`.
+No browser automation/headless runtime, MITM, dedicated media/search APIs, SSO, tunnel, cloud sync, Headroom/PXPIPE or debug/playground pages are part of slim. Vision input inside chat is retained, not an image-generation API. Existing optional Caveman/Ponytail prompt hooks have not been removed.
 
-## Commands
+Two independently versioned packages live here:
+- Root [package.json](package.json), `9router-app` (private), builds the dashboard/gateway.
+- The [CLI package](cli/package.json), published separately as `9router`, is the launcher/tray with its own build and dependencies. See [CLI README](cli/README.md).
 
-Dashboard/gateway (run from repo root):
+Code areas: `src/` (Next app/dashboard/compat APIs), `open-sse/` (routing/translation engine), `cli/` (launcher), `tests/` (independent test package).
+
+## Commands and runtime
+
+Root and CLI require **Node ≥22.13.0**; [.nvmrc](.nvmrc) pins 22.23.4. From the repository root:
+
 ```bash
-cp .env.example .env
+cp .env.example .env                     # set secrets + a safe DATA_DIR first
 npm install
-PORT=20128 NEXT_PUBLIC_BASE_URL=http://localhost:20128 npm run dev   # dev (webpack, port 20127 by default via next dev)
-npm run build && PORT=20128 HOSTNAME=0.0.0.0 npm run start           # production
+npm run dev -- --port 20128              # dev script defaults to 20127 without override
+npm run build
+PORT=20128 HOSTNAME=0.0.0.0 node .next/standalone/custom-server.js
+npx eslint .
+npm run cli:pack                         # builds CLI + npm pack; not a server test
 ```
-- Bun variants: `npm run dev:bun` / `build:bun` / `start:bun`.
-- Default runtime port is **20128** (dashboard at `/dashboard`, API at `/v1`).
-- Lint: `npx eslint .` (config `eslint.config.mjs`, extends `eslint-config-next`).
 
-CLI package (`cli/`):
+- Production must use [custom-server.js](custom-server.js), including the standalone copy, to preserve trusted-peer/IP handling. Supply runtime secrets in the environment.
+- Dashboard: `/dashboard`; compatibility API: `/v1`. The Docker runtime uses port 20128.
+- Bun variants: `npm run dev:bun`, `build:bun`, `start:bun`.
+- CLI development: `cd cli && npm run dev` (nodemon).
+- Optional `wreq-js` is an installed-only native TLS transport for OpenCode, not a browser. Standalone packaging copies installed `wreq-js` and `@wreq-js` bindings; CLI consumers install the optional dependency for their own platform. The loader only reads deployed/operator-managed packages and never installs or downloads them at request time. Preserve the OS/CPU/libc-matching binding when packaging.
+
+## Tests
+
+[tests/package.json](tests/package.json) is an **independent ESM package**, not a root `npm test` script. Install root dependencies first, then the test dependencies when needed; never run installs concurrently.
+
 ```bash
-npm run cli:pack       # build + npm pack from root
-cd cli && npm run dev  # nodemon watch
+npm install
+cd tests && npm install
+npx vitest run unit/slim-provider-membership.test.js unit/slim-executor-membership.test.js
+npx vitest run unit/db-concurrent-init.test.js unit/db-driver-chain.test.js unit/db-null-byte-params.test.js --no-file-parallelism --testTimeout=60000
+# Broad test discovery (includes historical/out-of-scope cases):
+npx vitest run
 ```
 
-Tests (vitest, in `tests/`, an **independent** ESM package — not wired into root `npm test`):
-```bash
-npm install                             # ROOT deps first — tests import from src/ which needs `open`, `undici`, etc.
-cd tests && npm install                 # then tests' own deps (vitest) → tests/node_modules (allowed by tests/.gitignore)
-npx vitest run                          # all tests; auto-discovers tests/vitest.config.js
-npx vitest run unit/capabilities.test.js   # single file (path relative to tests/)
-```
-> The committed `tests/package.json` `test` script hardcodes Unix paths (`NODE_PATH=/tmp/node_modules …`) — a shared-install workaround from upstream. On Windows (or anywhere), ignore it and use the `npx vitest` form above; `vitest.config.js` resolves the `open-sse`/`@/` aliases from the repo root regardless of where vitest lives.
->
-> **The suite is NOT expected to be all-green on a plain checkout.** ~938 pass, ~64 fail. Judge regressions with `tests/__baseline__/verify-no-regression.mjs`, not a raw run. Expected red:
-> - 26 catalogued in `tests/__baseline__/known-fails.txt` (rtk, oauth-cursor-auto-import, translator-request-normalization, …).
-> - `unit/embeddings.cloud.test.js` imports `cloud/src/handlers/embeddings.js` — the `cloud/` worker dir is **not in this repo**, so it always fails here.
-> - `unit/xai-oauth-service.test.js` times out (5s) when the xAI endpoint-discovery fetch isn't reachable/mocked.
-> - `real/*.real.test.js` make live provider calls — need credentials, skip otherwise.
-- `*.real.test.js` under `tests/translator/real/` make live provider calls — skip unless credentials are set.
-- Regression baselines: `tests/__baseline__/verify-*.mjs` compare against committed snapshots (providers, aliases, OAuth URLs). Run these after touching provider registry / alias logic.
+[vitest.config.js](tests/vitest.config.js) resolves `open-sse`/`@/` aliases from the repo root. Select tests relevant to retained behavior; many historical tests still target removed providers/features. Do not restore a deleted runtime component solely to satisfy such a test, or weaken retained-runtime assertions to hide regressions. There is no fixed historical pass/fail count that describes slim.
 
-## Architecture
+The full-old-registry snapshots and `verify-*.mjs` scripts under `tests/__baseline__/` are **not portable slim gates**: provider/alias/OAuth membership intentionally changed, and the old no-regression report matcher assumes an `/app/` path. Use slim-focused contracts and inspect broad failures individually, distinguishing stale expectations from real regressions. `*.real.test.js` files make live provider calls: skip unless explicitly authorized with credentials. All DB checks must use isolated temporary `DATA_DIR`/SQLite files; never the real user database.
 
-Two authoritative docs already exist — read them before working in these areas rather than re-deriving:
-- `docs/ARCHITECTURE.md` — full system: request lifecycle, combo/account fallback, OAuth + token refresh, cloud sync, data model.
-- `open-sse/AGENTS.md` — the routing/translation engine's own conventions and "how to add a provider/executor/translator". **Read this before editing anything under `open-sse/`.**
+## Architecture and boundaries
 
-### Request flow (the thing to understand first)
-`src/app/api/v1/*` route (Next rewrite maps `/v1/*` → `/api/v1/*` in `next.config.mjs`)
-→ `src/sse/handlers/chat.js` (parse, combo expansion, account-selection loop)
-→ `open-sse/handlers/chatCore.js` (detect source format, translate request, dispatch to executor, retry/refresh, stream setup)
-→ `open-sse/executors/*` (per-provider upstream call; `default.js` handles any OpenAI-compatible provider)
-→ `open-sse/translator/*` (client format ↔ provider format)
-→ SSE back to client.
+Read [open-sse/AGENTS.md](open-sse/AGENTS.md) before changing the engine. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) is historical upstream context, **not the slim runtime contract**; its provider, cloud/media and persistence descriptions can be stale. Consult current source and the [environment contract](.env.example).
 
-`src/sse/` is the app-side entry glue; `open-sse/` is the provider-agnostic engine (also usable standalone). Cross that boundary consciously.
+Request flow:
+`/v1/*` → [Next rewrites](next.config.mjs) → `src/app/api/v1/*` → [chat handler](src/sse/handlers/chat.js) (combo/account selection) → [chatCore](open-sse/handlers/chatCore.js) (format detection, translation, executor, retry/refresh) → `open-sse/translator/` + `open-sse/executors/` → client SSE/JSON. Responses also has a dedicated handler. Keep the app-side `src/sse/` and provider-agnostic `open-sse/` boundary deliberate.
 
-### Translator engine (`open-sse/translator/`)
-- Pivots through **OpenAI as the intermediate format**. A translator registered on an exact `source:target` pair (e.g. `claude:kiro`) runs as a **direct route**, skipping the lossy double-hop. Prefer a direct route for fragile pairs (thinking blocks, tool ids, non-base64 images, `is_error`).
-- Translators **self-register** via `register(from, to, reqFn, resFn)` as an import side effect — a new translator file MUST be imported in `open-sse/translator/index.js` or it never runs.
-- Never hardcode role/block/model strings — use `open-sse/translator/schema/` and `open-sse/config/` constants. Config-driven and DRY is enforced by convention here.
+### Translators and providers
 
-### Provider registry (`open-sse/providers/registry/*`)
-- One file per provider. `providers/registry/index.js` is an **auto-generated** static import list — regenerate it with `scripts/migrate-registry.mjs` / `injectDisplayToRegistry.mjs`, don't hand-edit.
-- Add a provider: copy `providers/REGISTRY_TEMPLATE.js`, add models to `config/providerModels.js`. Only add an executor for non-OpenAI-compatible upstreams.
+- OpenAI is the intermediate format. An exact registered pair such as `claude:kiro` takes a direct route to avoid lossy double conversion (thinking, tool IDs, non-base64 images, `is_error`).
+- Translators self-register with `register(from, to, reqFn, resFn)` at import time; new translators must be imported by [translator index](open-sse/translator/index.js).
+- Keep constants in `open-sse/config/` and `open-sse/translator/schema/`; never scatter model, role or block strings.
+- One file per retained provider; the generated [registry index](open-sse/providers/registry/index.js) must match the explicit slim set. Adding a provider is a scope change, not a reason to restore all upstream registries. Generic compatible nodes need no specialized executor.
+- Shared legacy-format translators can remain without a matching provider executor/registry. Kiro EventStream and other binary/protobuf protocol parsing belongs in the corresponding executor, not the OpenAI bridge.
 
-### Persistence — IMPORTANT (ARCHITECTURE.md is stale here)
-State is **no longer `db.json`**. It's a SQLite layer under `src/lib/db/` with an adapter fallback chain (`driver.js`): `bun:sqlite` → `better-sqlite3` (optional native dep) → `node:sqlite` (Node ≥22.5) → `sql.js` (pure-JS fallback, always works). `better-sqlite3` is deliberately in `optionalDependencies` so install never fails without build tools.
-- `src/lib/localDb.js` is a **backward-compat shim** re-exporting `src/lib/db/index.js`. New code should import from `@/lib/db/index.js`; per-entity logic lives in `src/lib/db/repos/*`. Schema/migrations in `src/lib/db/migrations/`.
-- DB file location resolves via `src/lib/db/paths.js` (`DATA_DIR`, else `~/.9router/`).
-- Usage/logs (`src/lib/usageDb.js`, `usage.json` + `log.txt`) still live under `~/.9router` and do **not** follow `DATA_DIR`.
+### Persistence
 
-### RTK token saver (`open-sse/rtk/`)
-Pre-translate hooks that compress `tool_result` content in-place to cut tokens. **Fail-open**: any error returns null and leaves the body untouched — never throw out of them. Skips `is_error`/`status:"error"` results to preserve traces.
+State and usage are SQLite-backed under `src/lib/db/`, not `db.json`/`usage.json`. [localDb.js](src/lib/localDb.js) and [usageDb.js](src/lib/usageDb.js) are compatibility re-exports; new entity code belongs in `src/lib/db/repos/` via [db index](src/lib/db/index.js), schema/migrations in `src/lib/db/migrations/`. [paths.js](src/lib/db/paths.js) resolves `DATA_DIR`, else `~/.9router/`.
 
-## Conventions & gotchas
+[driver.js](src/lib/db/driver.js) uses Bun `bun:sqlite`, or Node optional `better-sqlite3` → built-in `node:sqlite`; Node ≥24 skips `better-sqlite3` to avoid a native crash. Node ≥22.13 makes SQLite flag-free (API introduced in 22.5). There is **no SQL.js/pure-JS fallback**. Adapter initialization is async; CRUD/transactions stay synchronous. Preserve parameter/NUL sanitization, bounded initialization contention handling and concurrent-process safety.
 
-- Plain JavaScript (ESM), no TypeScript. `@/*` path alias → `src/*` (`jsconfig.json`).
-- `custom-server.js` wraps the Next standalone server to derive client IP from the TCP socket and strip attacker-controlled `X-Forwarded-For` — trusting forwarding headers only from a loopback reverse proxy. Preserve this when touching request/IP/rate-limit code.
-- Security-sensitive env: `JWT_SECRET` (session cookie), `INITIAL_PASSWORD` (default `123456` — must override), `API_KEY_SECRET`, `MACHINE_ID_SALT`. Full env contract in `.env.example` and ARCHITECTURE.md's env matrix.
-- Binary/protobuf upstreams (kiro EventStream, cursor protobuf, commandcode NDJSON) don't round-trip through OpenAI — they're handled inside their own executor, not the translator.
-- **Security-first on PRs**: Security is the top priority when reviewing or creating PRs. Audit authentication, credential/token storage & leaks, header manipulation (`X-Forwarded-For`), and SSRF risks before functional logic. Always include explicit security warnings/notes when reporting PR reviews or changes to the user.
-- Versioning: root and `cli/` are versioned independently; changes are logged in `CHANGELOG.md`. Commit style is Conventional Commits (`fix(translator): …`, `feat(...)`).
+### RTK
+
+RTK compresses tool results in place. It is **fail-open**: errors must not break the request; skip `is_error`/`status:"error"` results to preserve traces. Keep the request-level `X-9Router-Token-Saver: off` bypass. Headroom/PXPIPE is not part of this pipeline.
+
+## Security and conventions
+
+- Plain JavaScript; engine/app modules use ESM, CLI/custom-server use their existing CommonJS style. `@/*` aliases resolve to `src/*` via [jsconfig.json](jsconfig.json).
+- [custom-server.js](custom-server.js) derives client IP from the TCP peer, removes spoofed forwarding/internal peer headers and trusts forwarded IP only from a loopback reverse proxy. The proxy must overwrite client-supplied forwarding headers. Preserve this when changing request/IP/rate-limit code; bare `next start`/`next dev` does not provide the production wrapper's peer proof.
+- Set `JWT_SECRET`, `INITIAL_PASSWORD` (never default `123456`), `API_KEY_SECRET`, `MACHINE_ID_SALT` per [.env.example](.env.example). Preserve dashboard auth/API-key checks; never log, commit or expose credentials, DBs or backups. Configure secure cookies/API-key enforcement for public HTTPS deployments.
+- **Security-first reviews:** audit authentication, credential/token storage and leaks, header manipulation and SSRF before functional logic. Include explicit security notes in change/review reports.
+- Tests use temporary data only; take backups before real migrations. Do not deploy, restart or publish without authorization.
+- Root and CLI versions are independent; changes are recorded in [CHANGELOG.md](CHANGELOG.md). Conventional Commits: `fix(translator): …`, `feat(...): …`.

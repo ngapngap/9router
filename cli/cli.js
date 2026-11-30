@@ -82,9 +82,9 @@ if (args[0] === "connect" || args[0] === "show") {
   return;
 }
 
-// Self-heal SQLite runtime deps (sql.js + better-sqlite3) into ~/.9router/runtime
-// so the server can resolve them via NODE_PATH. Best-effort — sql.js is required,
-// better-sqlite3 is optional. Logs to stderr only on failure.
+// Self-heal optional better-sqlite3 into ~/.9router/runtime so the server can
+// resolve it via NODE_PATH. Best-effort: supported Node >=22.13 provides built-in
+// node:sqlite; Bun uses bun:sqlite. No required SQLite package needs installing.
 try { ensureSqliteRuntime({ silent: true }); } catch {}
 
 // Self-heal tray runtime (systray for macOS/Linux only). Windows skipped.

@@ -1,8 +1,11 @@
-// Built-in node:sqlite adapter — available in Node >= 22.5.0.
+// Built-in node:sqlite adapter — flag-free in Node >= 22.13.0.
 // No native build, no npm install. API mirrors betterSqliteAdapter.
+import { setTimeout as delay } from "node:timers/promises";
 import { PRAGMA_SQL } from "../schema.js";
 
 const CHECKPOINT_INTERVAL_MS = 60 * 1000;
+const BUSY_TIMEOUT_MS = 5000;
+const INIT_RETRY_DELAY_MS = 25;
 
 export async function createNodeSqliteAdapter(filePath) {
   // Suppress "ExperimentalWarning: SQLite is an experimental feature" from node:sqlite.
@@ -15,12 +18,32 @@ export async function createNodeSqliteAdapter(filePath) {
     return origEmit.call(process, name, data, ...rest);
   };
 
-  // Dynamic import — fails on Node < 22.5 → driver.js falls back to sql.js
+  // Dynamic import — flag-free on supported Node >=22.13; driver.js reports failure if unavailable.
   const sqlite = await import("node:sqlite");
   const Database = sqlite.DatabaseSync;
   const db = new Database(filePath);
 
-  db.exec(PRAGMA_SQL);
+  // Configure the busy handler before WAL setup. SQLite can still reject a
+  // concurrent journal-mode lock upgrade immediately, bypassing that handler.
+  // Retry only initialization's SQLITE_BUSY, within the same bounded budget.
+  try {
+    const deadline = performance.now() + BUSY_TIMEOUT_MS;
+    for (;;) {
+      const remaining = Math.max(0, Math.ceil(deadline - performance.now()));
+      db.exec(`PRAGMA busy_timeout = ${remaining};`);
+      try {
+        db.exec(PRAGMA_SQL);
+        break;
+      } catch (error) {
+        const timeLeft = deadline - performance.now();
+        if ((error.errcode & 0xff) !== 5 || timeLeft <= 0) throw error;
+        await delay(Math.min(INIT_RETRY_DELAY_MS, timeLeft));
+      }
+    }
+  } catch (error) {
+    try { db.close(); } catch {}
+    throw error;
+  }
 
   const stmtCache = new Map();
   function prepare(sql) {
@@ -39,7 +62,9 @@ export async function createNodeSqliteAdapter(filePath) {
   if (typeof checkpointTimer.unref === "function") checkpointTimer.unref();
 
   function gracefulClose() {
-    try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch {}
+    // Other processes may still be writing; TRUNCATE waits for them while holding
+    // the checkpoint lock and can make their 5s busy timeouts expire on shutdown.
+    try { db.exec("PRAGMA wal_checkpoint(PASSIVE)"); } catch {}
     try { stmtCache.clear(); } catch {}
     try { db.close(); } catch {}
   }
