@@ -29,7 +29,7 @@
 ---
 
 > [!NOTE]
-> Đây là **fork ngapngap/9router** của [decolua/9router](https://github.com/decolua/9router). Ngoài các provider của upstream, fork này bổ sung thêm:
+> Đây là **fork ngapngap/9router** của [ngapngap/9router](https://github.com/ngapngap/9router). Ngoài các provider của upstream, fork này bổ sung thêm:
 > - `autoclaw` — **AutoClaw** (OAuth)
 > - `workbuddy` · `workbuddy-ai` — **WorkBuddy & WorkBuddy AI** (OAuth)
 
@@ -182,5 +182,5 @@ MIT License — xem [LICENSE](LICENSE).
 ---
 
 <div align="center">
-  <sub>Fork ngapngap/9router · Dựa trên <a href="https://github.com/decolua/9router">decolua/9router</a> · Phần mềm free, không thu phí — bạn chỉ trả cho provider bạn dùng trực tiếp</sub>
+  <sub>Fork ngapngap/9router · Dựa trên <a href="https://github.com/ngapngap/9router">ngapngap/9router</a> · Phần mềm free, không thu phí — bạn chỉ trả cho provider bạn dùng trực tiếp</sub>
 </div>
