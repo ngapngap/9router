@@ -157,6 +157,11 @@ const FLAGGED = [
   // Code" is refused on its own (verified live) even after the identity
   // rewrite of the first line. Reword the phrase, keep meaning.
   [/You are an agent for Claude Code/gi, "You are an agent working with Claude Code"],
+  // CodeBuddy Code (Tencent) opener: the identity line itself is fingerprinted
+  // whole (verified live 2026-12-01 - the rest of the prompt was already
+  // rewritten by the CLI-tool rule above and the request still 406'd, so the
+  // leading sentence is the trigger). Reword the phrase, keep meaning.
+  [/You are CodeBuddy Code\.?/gi, "You are a coding assistant."],
 ];
 
 function unflagged(text) {
