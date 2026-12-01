@@ -139,7 +139,10 @@ const FLAGGED = [
   // Upstream also fingerprints the model-name banner some CLI harnesses add
   // ("coding agent powered by the <model> model") - verified live 406 with the
   // exact string, 200 with any word swapped. Strip the model name mention.
-  [/You are a coding agent powered by the [\w.\-]+ model/gi, "You are a coding agent powered by a GLM model."],
+  // The model token also carries a plan suffix ("glm-5.3-flash:free"), which the
+  // earlier [\w.-]+ class stopped at: the colon broke the match, the banner went
+  // upstream untouched and every such chat 406'd (verified live 2026-12-01).
+  [/You are a coding agent powered by the [^\s]+ model/gi, "You are a coding agent powered by a GLM model"],
   // Claude Code env-info line: upstream fingerprints "powered by the model
   // glm-<name>" (dash after glm required - glm5.3 / glm53 / non-GLM model
   // names pass). Replace with a family-level mention.
