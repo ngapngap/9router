@@ -1,3 +1,9 @@
+# v0.5.120 (2026-12-01)
+
+## Fixes
+- **AutoClaw**: rewrite the CodeBuddy Code identity fingerprint — upstream started refusing (HTTP 406) any chat whose system prompt opens with `You are CodeBuddy Code.`, even after the CLI-tool sentence rewrite. The identity line itself is now reworded to `You are a coding assistant.` (live-verified against the production gateway)
+- **Fork refs**: point all repo/image/docs references (README ×11 languages, gitbook, skills, landing page, changelog URL, tray binaries URL, Docker Hub workflow) to `ngapngap/9router` — drop upstream `decolua/9router` links
+
 # v0.5.115-fork (2026-11-08)
 
 ## Fixes
