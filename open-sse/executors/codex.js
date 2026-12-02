@@ -4,6 +4,7 @@ import { normalizeResponsesInput } from "../translator/formats/responsesApi.js";
 import { getModelUpstreamId, getProviderModels } from "../config/providerModels.js";
 import { getThinkingLevels } from "../providers/thinkingLevels.js";
 import { DEFAULT_RETRY_CONFIG, HTTP_STATUS, resolveRetryEntry } from "../config/runtimeConfig.js";
+import { resolveSessionId } from "../utils/sessionManager.js";
 import { dbg } from "../utils/debugLog.js";
 import { stripCodexUnsupportedPatterns } from "../utils/codexToolSchema.js";
 
@@ -195,9 +196,9 @@ export class CodexExecutor extends BaseExecutor {
     super("codex", PROVIDERS.codex);
   }
 
-  buildHeaders(credentials, stream = true, _url = null, _model = null, body = null) {
+  buildHeaders(credentials, stream = true, _url = null, _model = null, body = null, requestContext = null) {
     const headers = super.buildHeaders(credentials, stream);
-    const sessionId = body?.prompt_cache_key || credentials?.connectionId;
+    const sessionId = requestContext?.sessionId || body?.prompt_cache_key || credentials?.connectionId;
     if (sessionId) headers.session_id = sessionId;
     // Account/workspace binding header — required when multiple Codex accounts
     // are configured. OAuth import stores ChatGPT account ID as chatgptAccountId;
@@ -214,14 +215,30 @@ export class CodexExecutor extends BaseExecutor {
     return headers;
   }
 
+  buildUrl(model, stream, urlIndex, credentials, requestContext) {
+    const base = super.buildUrl(model, stream, urlIndex, credentials);
+    return requestContext?.compact ? `${base}/compact` : base;
+  }
+
   async execute(args) {
+    const { body, credentials } = args;
+    const requestContext = {
+      compact: body?._compact === true,
+      sessionId: resolveSessionId({
+        headers: credentials?.rawHeaders,
+        body,
+        connectionId: credentials?.connectionId,
+        workspaceId: credentials?.providerSpecificData?.workspaceId,
+        scope: "codex",
+      }),
+    };
     // Retry loop for SSE-level overloaded errors (200 OK body contains event: error)
     // Reuses 503 retry config — same semantic: upstream temporarily unavailable
     const retryConfig = { ...DEFAULT_RETRY_CONFIG, ...this.config.retry };
     const { attempts, delayMs } = resolveRetryEntry(retryConfig[503]);
     let attempt = 0;
     while (true) {
-      const result = await super.execute(args);
+      const result = await super.execute({ ...args, requestContext });
       const peek = await this._peekSseTransientError(result.response);
       if (!peek.matched) {
         // Replace body with re-assembled stream (prefix bytes already read + rest)
@@ -337,7 +354,11 @@ export class CodexExecutor extends BaseExecutor {
   /**
    * Transform request before sending - inject default instructions if missing.
    */
-  transformRequest(model, body, stream, credentials) {
+  transformRequest(model, body, stream, credentials, requestContext) {
+    if (requestContext?.transformedBody) return requestContext.transformedBody;
+    // Retries reuse the normalized payload without mutating the caller's body.
+    if (requestContext) body = structuredClone(body);
+    if (!body.prompt_cache_key && requestContext?.sessionId) body.prompt_cache_key = requestContext.sessionId;
     // Convert string input to array format (Codex API requires input as array)
     const normalized = normalizeResponsesInput(body.input);
     if (normalized) body.input = normalized;
@@ -474,6 +495,7 @@ export class CodexExecutor extends BaseExecutor {
       if (!RESPONSES_API_ALLOWLIST.has(k)) delete body[k];
     }
 
+    if (requestContext) requestContext.transformedBody = body;
     return body;
   }
 }
