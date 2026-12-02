@@ -62,6 +62,12 @@ COPY --from=builder /app/node_modules/next ./node_modules/next
 # node-machine-id is createRequire-loaded at runtime; tracing omits it.
 COPY --from=builder /app/node_modules/node-machine-id ./node_modules/node-machine-id
 
+# Drop Next's global Date extension: it wraps every Date call with two
+# AsyncLocalStorage lookups (~10% of CPU profile) to freeze clock time for
+# cacheComponents prerenders. 9router does not enable cacheComponents
+# (next.config.mjs), so the extension is pure overhead on the hot path.
+RUN sed -i 's|require("./node-environment-extensions/date");||' node_modules/next/dist/server/node-environment.js
+
 RUN mkdir -p /app/data && chown -R node:node /app && \
   mkdir -p /app/data-home && chown node:node /app/data-home && \
   ln -sf /app/data-home /root/.9router 2>/dev/null || true
