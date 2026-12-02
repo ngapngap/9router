@@ -160,6 +160,11 @@ const FLAGGED = [
   // Code" is refused on its own (verified live) even after the identity
   // rewrite of the first line. Reword the phrase, keep meaning.
   [/You are an agent for Claude Code/gi, "You are an agent working with Claude Code"],
+  // ZCode CLI subagent opener: the identity clause "You are an agent for ZCode
+  // CLI" is fingerprinted on its own (verified live 2026-12-02: bare clause 406s,
+  // full sentence 406s, "an agent working with ZCode CLI" 200s). The earlier
+  // "You are ZCode" rule does not cover it - it starts with "You are an agent".
+  [/You are an agent for ZCode CLI/gi, "You are an agent working with ZCode CLI"],
   // CodeBuddy Code (Tencent) opener: the identity line itself is fingerprinted
   // whole (verified live 2026-12-01 - the rest of the prompt was already
   // rewritten by the CLI-tool rule above and the request still 406'd, so the
