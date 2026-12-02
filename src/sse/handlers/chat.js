@@ -264,6 +264,11 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   while (true) {
     const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { requestedModel: requestedModel || model });
 
+    // An unresolved route cannot be used for refresh or an upstream attempt.
+    if (credentials?.proxyResolutionError) {
+      return errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, "Connection proxy policy unavailable");
+    }
+
     // All accounts unavailable
     if (!credentials || credentials.allRateLimited) {
       if (credentials?.allRateLimited) {
