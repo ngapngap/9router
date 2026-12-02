@@ -72,3 +72,29 @@ describe("#38 duplicate docker-ci.yml removed", () => {
     expect(pushBranchDockerBuildWorkflows).toEqual(["docker-master.yml"]);
   });
 });
+
+describe("#39 docker-master.yml release-only :latest policy", () => {
+  it("exists and never tags, inspects, or smoke-tests :latest", () => {
+    const masterPath = path.join(workflowsDir, "docker-master.yml");
+    expect(existsSync(masterPath)).toBe(true);
+    const active = stripComments(readWorkflow("docker-master.yml"));
+
+    expect(active).not.toMatch(/--tag\s+["']?\$\{GHCR_IMAGE\}:latest["']?/);
+    expect(active).not.toMatch(/imagetools\s+inspect[^\n]*:latest/);
+    const nonEchoActive = active
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*echo\b/.test(line))
+      .join("\n");
+    expect(nonEchoActive).not.toContain(":latest");
+  });
+
+  it("creates, inspects, and smoke-tests the commit SHA_TAG manifest and notes :latest is untouched", () => {
+    const content = readWorkflow("docker-master.yml");
+    const active = stripComments(content);
+
+    expect(active).toMatch(/docker buildx imagetools create[\s\S]*?--tag\s+"\$\{GHCR_IMAGE\}:\$\{SHA_TAG\}"/);
+    expect(active).toMatch(/docker buildx imagetools inspect --raw "\$\{GHCR_IMAGE\}:\$\{SHA_TAG\}"/);
+    expect(active).toMatch(/docker run[\s\S]*?"\$\{GHCR_IMAGE\}:\$\{SHA_TAG\}"/);
+    expect(content).toMatch(/\$\{GHCR_IMAGE\}:latest\\?`\s+is untouched/);
+  });
+});
