@@ -1,3 +1,13 @@
+# v0.5.121 (2026-12-02)
+
+## Fixes
+- **AutoClaw**: rewrite the ZCode CLI subagent opener — upstream fingerprints the identity clause `You are an agent for ZCode CLI` on its own and answers HTTP 406, even when the clause carries the official second half (`Given the user's message, …`). The existing `You are ZCode` rule missed it because the line starts with `You are an agent`. Reworded to `You are an agent working with ZCode CLI` (live-verified: bare clause and full sentence 406, reworded 200)
+- **AutoClaw**: flag the model-name banner when the model id carries a `:plan` suffix (`glm-5.3-flash:free`) — the `[\w.-]+` class stopped at the colon, so the banner went upstream untouched and every such chat 406'd
+
+## Build
+- Publish GHCR only (drop the Docker Hub push, no secrets on the fork) and keep a single master workflow, so `:latest` is promoted only by release tags and dev commits never overwrite it
+- Drop the duplicate amd64 mirror workflow
+
 # v0.5.120 (2026-12-01)
 
 ## Fixes
