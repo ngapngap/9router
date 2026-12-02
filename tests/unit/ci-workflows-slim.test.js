@@ -49,3 +49,26 @@ describe("#37 docker-publish.yml GHCR-only policy", () => {
     expect(active).toMatch(/name:\s*Promote verified version to latest[\s\S]*?if:\s*needs\.prepare\.outputs\.promote_latest == 'true'/);
   });
 });
+
+describe("#38 duplicate docker-ci.yml removed", () => {
+  it("deletes .github/workflows/docker-ci.yml", () => {
+    expect(existsSync(path.join(workflowsDir, "docker-ci.yml"))).toBe(false);
+  });
+
+  it("leaves no mirror workflow and keeps push-branch build-push-action solely in docker-master.yml", () => {
+    const workflowFiles = listWorkflowFiles();
+    expect(workflowFiles).not.toContain("docker-ci.yml");
+
+    const pushBranchDockerBuildWorkflows = [];
+    for (const file of workflowFiles) {
+      const content = readWorkflow(file);
+      expect(content).not.toContain("9router-mirror");
+      const active = stripComments(content);
+      const onSection = active.match(/^on:\r?\n([\s\S]*?)(?=^\S)/m)?.[1] ?? "";
+      if (onSection.includes("branches:") && active.includes("docker/build-push-action")) {
+        pushBranchDockerBuildWorkflows.push(file);
+      }
+    }
+    expect(pushBranchDockerBuildWorkflows).toEqual(["docker-master.yml"]);
+  });
+});
