@@ -27,16 +27,13 @@ export function createBetterSqliteAdapter(filePath) {
   if (typeof checkpointTimer.unref === "function") checkpointTimer.unref();
 
   function gracefulClose() {
-    try { db.pragma("wal_checkpoint(TRUNCATE)"); } catch {}
-    try { stmtCache.clear(); } catch {}
-    try { db.close(); } catch {}
+    if (!db.open) return;
+    clearInterval(checkpointTimer);
+    // Do not wait for other WAL readers/writers on shutdown.
+    try { db.pragma("wal_checkpoint(PASSIVE)"); } catch {}
+    stmtCache.clear();
+    db.close();
   }
-
-  // Ensure WAL is flushed and -wal/-shm files removed on shutdown
-  const onShutdown = () => gracefulClose();
-  process.once("beforeExit", onShutdown);
-  process.once("SIGINT", () => { onShutdown(); process.exit(0); });
-  process.once("SIGTERM", () => { onShutdown(); process.exit(0); });
 
   return {
     driver: "better-sqlite3",
@@ -44,12 +41,10 @@ export function createBetterSqliteAdapter(filePath) {
     get(sql, params = []) { return prepare(sql).get(...params); },
     all(sql, params = []) { return prepare(sql).all(...params); },
     exec(sql) { return db.exec(sql); },
-    transaction(fn) { return db.transaction(fn)(); },
+    // better-sqlite3 automatically uses a SAVEPOINT when already in a transaction.
+    transaction(fn) { return db.transaction(fn).immediate(); },
     checkpoint() { try { db.pragma("wal_checkpoint(TRUNCATE)"); } catch {} },
-    close() {
-      clearInterval(checkpointTimer);
-      gracefulClose();
-    },
+    close: gracefulClose,
     raw: db,
   };
 }
