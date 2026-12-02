@@ -289,13 +289,15 @@ async function queueRefusal(response, signal = null) {
   const decoder = new TextDecoder();
   const head = [];
   let text = "";
+  let inspectedBytes = 0;
   let timer = null;
   let ended = false;
   let pendingRead = null;
+  let readFailure = null;
   const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve("__deadline__"), QUEUE_PEEK_MS); });
 
   try {
-    while (text.length < QUEUE_PEEK_BYTES) {
+    while (inspectedBytes < QUEUE_PEEK_BYTES) {
       if (signal?.aborted) break; // client gone: fail open, the stream layer reports it
       pendingRead = reader.read();
       const res = await Promise.race([pendingRead, deadline]);
@@ -304,16 +306,20 @@ async function queueRefusal(response, signal = null) {
       const { done, value } = res;
       if (done) { ended = true; break; }
       head.push(value);
-      text += decoder.decode(value, { stream: true });
+      // Retain the entire chunk for replay, but never inspect the suffix past the byte cap.
+      const prefix = value.subarray(0, QUEUE_PEEK_BYTES - inspectedBytes);
+      inspectedBytes += prefix.byteLength;
+      text += decoder.decode(prefix, { stream: true });
       // The queue frame is complete as soon as its data line arrives — decide on it right
       // away instead of waiting for the stream to close (the upstream may hold it open).
       if (sawQueueFrame(text)) break;
       if (sawContentFrame(text)) break; // a real turn: stop peeking at once
     }
-    if (ended || (!sawContentFrame(text) && !sawQueueFrame(text))) text += decoder.decode();
-  } catch {
-    // A read error belongs to the stream layer, not here: replay and let it report.
-    ended = true;
+    if (ended) text += decoder.decode();
+  } catch (error) {
+    // Replay the observed prefix first, then surface the original read failure.
+    readFailure = { error };
+    pendingRead = null;
   } finally {
     if (timer) { clearTimeout(timer); timer = null; }
   }
@@ -336,14 +342,17 @@ async function queueRefusal(response, signal = null) {
     };
   }
 
-  // Healthy (or unreadable): rebuild the body so the consumed bytes are replayed in order.
-  // `ended` means the peek already drained the whole stream, so the head it buffered IS the
-  // complete body — nothing is left to read.
+  // Replay the original chunks before touching the outstanding read or exposing an error.
+  // An eager pull could otherwise error the replacement stream and discard queued prefix bytes.
+  let replayIndex = 0;
   const body = new ReadableStream({
-    start(controller) {
-      for (const chunk of head) controller.enqueue(chunk);
-    },
     async pull(controller) {
+      if (replayIndex < head.length) {
+        controller.enqueue(head[replayIndex]);
+        head[replayIndex++] = null;
+        return;
+      }
+      if (readFailure) { controller.error(readFailure.error); return; }
       if (ended) { controller.close(); return; }
       try {
         const read = pendingRead ?? reader.read();
@@ -355,8 +364,11 @@ async function queueRefusal(response, signal = null) {
         controller.error(err);
       }
     },
-    cancel(reason) { try { reader.cancel(reason); } catch { /* already closed */ } },
-  });
+    async cancel(reason) {
+      head.length = 0;
+      try { await reader.cancel(reason); } catch { /* already closed */ }
+    },
+  }, { highWaterMark: 0 });
   return {
     queued: false,
     response: new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers }),

@@ -98,6 +98,44 @@ describe("AutoClaw zwork_queue refusal behind HTTP 200", () => {
     }
   });
 
+  it("inspects only 16 KiB, replaying a UTF-8 code point across the cap and every suffix byte", async () => {
+    const encoder = new TextEncoder();
+    // 16,383 prefix bytes but far fewer UTF-16 code units: the next byte is half of a code point.
+    const prefix = ":" + "\u00e9".repeat(8191);
+    const overflow = encoder.encode(prefix + "\u00e9\n\n" + QUEUE_SSE);
+    const suffix = encoder.encode(HEALTHY_SSE);
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(overflow.subarray(0, 16383));
+        controller.enqueue(overflow.subarray(16383));
+        controller.enqueue(suffix);
+        controller.close();
+      },
+    });
+    vi.mocked(proxyAwareFetch).mockResolvedValue(new Response(body, {
+      headers: { "Content-Type": "text/event-stream" },
+    }));
+    const { response } = await execute(new AutoClawExecutor());
+    expect(response.status).toBe(200); // A marker wholly outside the inspection cap is not a refusal.
+    expect(await response.bytes()).toEqual(encoder.encode(prefix + "\u00e9\n\n" + QUEUE_SSE + HEALTHY_SSE));
+  });
+
+  it("replays the prefix and surfaces a peek read failure instead of successful EOF", async () => {
+    const prefix = new TextEncoder().encode(": keep-alive\n\n");
+    const failure = new Error("mock upstream read failure");
+    let first = true;
+    vi.mocked(proxyAwareFetch).mockResolvedValue(new Response(new ReadableStream({
+      pull(controller) {
+        if (first) { first = false; controller.enqueue(prefix); }
+        else { controller.error(failure); }
+      },
+    }, { highWaterMark: 0 }), { headers: { "Content-Type": "text/event-stream" } }));
+    const { response } = await execute(new AutoClawExecutor());
+    const reader = response.body.getReader();
+    expect(await reader.read()).toEqual({ done: false, value: prefix });
+    await expect(reader.read()).rejects.toBe(failure);
+  });
+
   it("leaves a healthy stream byte-identical and un-delayed", async () => {
     vi.mocked(proxyAwareFetch).mockResolvedValue(sse(HEALTHY_SSE));
 
