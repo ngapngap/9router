@@ -46,7 +46,13 @@ const dataPayload = (item) => {
 // True when the framed SSE output carries a real finish_reason (not `null`, the usual
 // "more deltas coming" placeholder). A synthesized close is exactly this shape too, so it
 // is only trusted AFTER the upstream itself was seen ending the turn.
-const outputAnnouncesFinish = (output) => {
+const outputAnnouncesFinish = (item, output) => {
+  // formatSSE emits [DONE] for this shape, irrespective of any attached choices.
+  if (item?.done) return false;
+  // A regular item is the data payload. Event wrappers can instead supply a
+  // non-object data payload; leave those on the existing framed-SSE fallback.
+  if (!(item?.event && item?.data)) return openAIChunkAnnouncesFinish(item);
+  if (typeof item.data === "object") return openAIChunkAnnouncesFinish(item.data);
   for (const line of String(output).split("\n")) {
     if (!line.startsWith("data:")) continue;
     let chunk;
@@ -853,7 +859,7 @@ export function createSSEStream(options = {}) {
             // turn already (or the same translation path is set to close the turn without
             // the upstream ever ending it, having consumed the upstream's own close — see
             // classifyStreamTerminal's `synthetic`): the flush must not read as truncation.
-            if (truncationFormat && (outputAnnouncesFinish(output) || state.finishReason)) {
+            if (truncationFormat && (state.finishReason || outputAnnouncesFinish(item, output))) {
               translatorClosed = true;
               clientCloseSeen = true;
             }
@@ -966,7 +972,7 @@ export function createSSEStream(options = {}) {
                 // only counts on the way OUT (`translatorClosed`), never as a close the
                 // UPSTREAM sent — the flush never closes for it, so upstreamTerminalSeen
                 // has to stay false and let flush() send the [DONE] the relay still owes.
-                if (mode === STREAM_MODE.PASSTHROUGH && outputAnnouncesFinish(output)) translatorClosed = true;
+                if (mode === STREAM_MODE.PASSTHROUGH && outputAnnouncesFinish(item, output)) translatorClosed = true;
                 controller.enqueue(sharedEncoder.encode(output));
               }
             }
