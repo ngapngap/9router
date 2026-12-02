@@ -30,6 +30,8 @@ const STREAM_MODE = {
 // that saw finish_reason without usage must not hold the client's terminal event
 // forever when the upstream stalls with no usage trailer and no [DONE].
 const PENDING_COMPLETION_FLUSH_MS = 3000;
+const STREAM_PREVIEW_LIMIT = 4096;
+const HEAD_CONTENT_FIELD = /"(content|tool_calls)":/;
 
 // SSE data-only unwrap: a synthesized close emitted by a translator at flush must be
 // recognized on the way OUT too, not only when it is parsed on the way in.
@@ -187,8 +189,23 @@ export function createSSEStream(options = {}) {
     }
     return estimatedUsage;
   };
+  let hasAnswerContent = false;
   let accumulatedContent = "";
   let accumulatedThinking = "";
+  const observeText = (text, thinking = false) => {
+    if (typeof text !== "string" || text.length === 0) return;
+    totalContentLength += text.length;
+    if (thinking) {
+      if (accumulatedThinking.length < STREAM_PREVIEW_LIMIT) {
+        accumulatedThinking += text.slice(0, STREAM_PREVIEW_LIMIT - accumulatedThinking.length);
+      }
+    } else {
+      hasAnswerContent = true;
+      if (accumulatedContent.length < STREAM_PREVIEW_LIMIT) {
+        accumulatedContent += text.slice(0, STREAM_PREVIEW_LIMIT - accumulatedContent.length);
+      }
+    }
+  };
   let ttftAt = null;
   let sseLineCount = 0;
   let sseEmittedCount = 0;
@@ -249,7 +266,7 @@ export function createSSEStream(options = {}) {
   // sent: the translators close such a turn with a synthesized finish (stop / end_turn),
   // which would hand the client a complete-looking answer cut mid-sentence.
   const isTruncated = () => TRUNCATION_ERROR_FORMATS.has(sourceFormat)
-    && accumulatedContent.length > 0
+    && hasAnswerContent
     && !upstreamTerminalSeen
     && !clientCloseSeen
     && !relayedCloseSeen;
@@ -283,18 +300,18 @@ export function createSSEStream(options = {}) {
       appendRequestLog({ model, provider, connectionId, tokens: null, status: "200 OK" }).catch(() => { });
     }
 
+    if (onTruncated) {
+      // Reasoning/tool-only cuts do not render as partial answer text. Notify the
+      // completion summary first so it can report the actual truncation outcome.
+      const truncated = !upstreamTerminalSeen && hasAnswerContent;
+      try { onTruncated({ truncated, content: accumulatedContent }); } catch { /* best-effort */ }
+    }
+
     if (onStreamComplete) {
       onStreamComplete({
         content: accumulatedContent,
         thinking: accumulatedThinking
       }, finalUsage, ttftAt);
-    }
-
-    if (onTruncated) {
-      // Same rule as the error frame: the upstream never finished, but the client did get
-      // answer text. A reasoning-only cut is not reported (nothing was rendered as answer).
-      const truncated = !upstreamTerminalSeen && accumulatedContent.length > 0;
-      try { onTruncated({ truncated, content: accumulatedContent }); } catch { /* best-effort */ }
     }
   };
 
@@ -338,6 +355,7 @@ export function createSSEStream(options = {}) {
   };
   const HEAD_DELAYED_CHUNK_MS = 2500;
   const headBuffer = [];
+  let headHasContentField = false;
   let headTimer = null;
   const encoderHeadOutput = () => {
     if (!headBuffer.length) return "";
@@ -359,7 +377,7 @@ export function createSSEStream(options = {}) {
   // waiting for the close would hand the client a lone [DONE].
   const releaseHeadIfAnswered = (controller) => {
     if (released || !holdUntilCommit() || !headBuffer.length) return;
-    if (!headBuffer.join("\n").match(/"(content|tool_calls)":/)) return;
+    if (!headHasContentField) return;
     releaseHead(controller);
   };
 
@@ -421,6 +439,9 @@ export function createSSEStream(options = {}) {
     if (!released && holdUntilCommit()) {
       if (!commit) {
         headBuffer.push(output);
+        // Preserve the previous serialized-field check, but scan each frame
+        // once instead of rebuilding and scanning the whole buffered prefix.
+        headHasContentField ||= HEAD_CONTENT_FIELD.test(output);
         armHeadTimer(controller);
         releaseHeadIfAnswered(controller);
         return true;
@@ -631,16 +652,8 @@ export function createSSEStream(options = {}) {
               }
 
               const delta = parsed.choices?.[0]?.delta;
-              const content = delta?.content;
-              const reasoning = delta?.reasoning_content;
-              if (content && typeof content === "string") {
-                totalContentLength += content.length;
-                accumulatedContent += content;
-              }
-              if (reasoning && typeof reasoning === "string") {
-                totalContentLength += reasoning.length;
-                accumulatedThinking += reasoning;
-              }
+              observeText(delta?.content);
+              observeText(delta?.reasoning_content, true);
 
               const extracted = extractUsage(parsed);
               if (extracted) {
@@ -764,41 +777,14 @@ export function createSSEStream(options = {}) {
           return;
         }
 
-        // Claude format - content
-        if (parsed.delta?.text) {
-          totalContentLength += parsed.delta.text.length;
-          accumulatedContent += parsed.delta.text;
-        }
-        // Claude format - thinking
-        if (parsed.delta?.thinking) {
-          totalContentLength += parsed.delta.thinking.length;
-          accumulatedThinking += parsed.delta.thinking;
-        }
-        
-        // OpenAI format - content
-        if (parsed.choices?.[0]?.delta?.content) {
-          totalContentLength += parsed.choices[0].delta.content.length;
-          accumulatedContent += parsed.choices[0].delta.content;
-        }
-        // OpenAI format - reasoning
-        if (parsed.choices?.[0]?.delta?.reasoning_content) {
-          totalContentLength += parsed.choices[0].delta.reasoning_content.length;
-          accumulatedThinking += parsed.choices[0].delta.reasoning_content;
-        }
-        
-        // Gemini format
-        if (parsed.candidates?.[0]?.content?.parts) {
-          for (const part of parsed.candidates[0].content.parts) {
-            if (part.text && typeof part.text === "string") {
-              totalContentLength += part.text.length;
-              // Check if this is thinking content
-              if (part.thought === true) {
-                accumulatedThinking += part.text;
-              } else {
-                accumulatedContent += part.text;
-              }
-            }
-          }
+        // Keep the usage length independent from the bounded diagnostic preview.
+        observeText(parsed.delta?.text);
+        observeText(parsed.delta?.thinking, true);
+        observeText(parsed.choices?.[0]?.delta?.content);
+        observeText(parsed.choices?.[0]?.delta?.reasoning_content, true);
+        const parts = parsed.candidates?.[0]?.content?.parts;
+        if (Array.isArray(parts)) {
+          for (const part of parts) observeText(part?.text, part?.thought === true);
         }
 
         // Extract usage
