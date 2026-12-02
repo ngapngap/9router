@@ -5,24 +5,26 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 
-// saveRequestUsage drops an identical entry saved in the same millisecond as a
-// duplicate write (0d216689). Parallel *distinct* requests get distinct timestamps.
+// Use deterministic timestamps. Usage deduplicates replayed attempt IDs, not matching timestamps.
 const BASE_TS = Date.now();
 const tsFor = (i) => new Date(BASE_TS - i).toISOString();
 
 const originalDataDir = process.env.DATA_DIR;
 let tempDir;
 let db;
+let adapter;
 
 beforeAll(async () => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-concurrent-"));
   process.env.DATA_DIR = tempDir;
   vi.resetModules();
   db = await import("@/lib/db/index.js");
-  await db.initDb();
+  const { getAdapter } = await import("@/lib/db/driver.js");
+  adapter = await getAdapter();
 });
 
 afterAll(() => {
+  adapter?.close();
   if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
   if (originalDataDir === undefined) delete process.env.DATA_DIR;
   else process.env.DATA_DIR = originalDataDir;
@@ -34,7 +36,7 @@ describe("DB Concurrency — atomic safety", () => {
     const promises = [];
     for (let i = 0; i < N; i++) {
       promises.push(db.saveRequestUsage({
-        timestamp: tsFor(i),
+        attemptId: `parallel-${i}`, timestamp: tsFor(0),
         provider: "openai", model: "gpt-4", connectionId: "c1",
         tokens: { prompt_tokens: 10, completion_tokens: 5 },
         endpoint: "/v1/chat", status: "ok",
@@ -177,14 +179,15 @@ describe("DB Concurrency — atomic safety", () => {
     expect(g.completionTokens).toBe(N * 50);
   });
 
-  it("records an identical write saved twice in parallel only once", async () => {
+  it("records a replay of the same attempt saved twice in parallel only once", async () => {
     const entry = () => ({
-      timestamp: tsFor(3000), provider: "mistral", model: "dup-model", connectionId: "cD",
+      attemptId: "parallel-replay", timestamp: tsFor(3000), provider: "mistral", model: "dup-model", connectionId: "cD",
       tokens: { prompt_tokens: 7, completion_tokens: 3 }, status: "ok",
     });
     await Promise.all([db.saveRequestUsage(entry()), db.saveRequestUsage(entry())]);
 
     const stats = await db.getUsageStats("24h");
-    expect(stats.byProvider.mistral.requests).toBe(1);
+    expect(stats.byProvider.mistral).toMatchObject({ requests: 1, promptTokens: 7, completionTokens: 3 });
+    expect(await db.getUsageHistory({ provider: "mistral" })).toHaveLength(1);
   });
 });
