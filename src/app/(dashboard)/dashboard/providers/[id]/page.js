@@ -21,6 +21,7 @@ import ConnectionRow from "./ConnectionRow";
 import AddApiKeyModal from "./AddApiKeyModal";
 import EditCompatibleNodeModal from "./EditCompatibleNodeModal";
 import AddCustomModelModal from "./AddCustomModelModal";
+import BulkImportAutoClawModal from "./BulkImportAutoClawModal";
 import CustomConfigCard from "./CustomConfigCard";
 
 const ONE_BY_ONE_DELAY_MS = 1000;
@@ -42,6 +43,7 @@ export default function ProviderDetailPage() {
   const [showOAuthModal, setShowOAuthModal] = useState(false);
   const [showAddApiKeyModal, setShowAddApiKeyModal] = useState(false);
   const [addConnectionError, setAddConnectionError] = useState("");
+  const [showBulkImportAutoClaw, setShowBulkImportAutoClaw] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [showEditNodeModal, setShowEditNodeModal] = useState(false);
   const [showBulkProxyModal, setShowBulkProxyModal] = useState(false);
@@ -1302,6 +1304,11 @@ export default function ProviderDetailPage() {
                   </>
                 ) : (
                   <>
+                    {providerId === "autoclaw" && (
+                      <Button size="sm" icon="playlist_add" variant="secondary" onClick={() => setShowBulkImportAutoClaw(true)}>
+                        {"Import Files"}
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       icon="add"
@@ -1347,6 +1354,18 @@ export default function ProviderDetailPage() {
               {connectionsList}
               {!isCompatible && (
                 <div className="mt-4 grid grid-cols-1 gap-2 sm:flex">
+                  {providerId === "autoclaw" && (
+                    <Button
+                      size="sm"
+                      icon="playlist_add"
+                      variant="secondary"
+                      onClick={() => setShowBulkImportAutoClaw(true)}
+                      title="Import AutoClaw accounts from Agent2API export files"
+                      className="w-full sm:w-auto"
+                    >
+                      {"Import Files"}
+                    </Button>
+                  )}
                   {hasDualAuthModes ? (
                     <>
                       <Button
@@ -1521,6 +1540,14 @@ export default function ProviderDetailPage() {
             setShowAddCustomModel(false);
           }}
           onClose={() => setShowAddCustomModel(false)}
+        />
+      )}
+
+      {providerId === "autoclaw" && (
+        <BulkImportAutoClawModal
+          isOpen={showBulkImportAutoClaw}
+          onClose={() => setShowBulkImportAutoClaw(false)}
+          onSuccess={fetchConnections}
         />
       )}
 
