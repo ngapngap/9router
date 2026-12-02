@@ -1,27 +1,35 @@
-// #4333: "Strict Proxy" did not hold. With a strict pool assigned and every
-// proxy in it dead, requests still went out over the direct IP — the exact
-// leak the setting exists to prevent.
-//
-// Two halves, one per layer:
-//
-// 1. resolveConnectionProxyConfig drops strictProxy whenever the pool is not
-//    usable (inactive, or saved with an empty proxyUrl). isValidPool gates the
-//    only two returns that carry strictProxy, so an unusable strict pool falls
-//    through to the legacy/none branches, which report strictProxy:false.
-//
-// 2. proxyAwareFetch only honours strictProxy inside the catch of a proxy
-//    attempt. When no proxy URL resolves there is nothing to try, so it
-//    reaches the trailing `return originalFetch(url, options)` and connects
-//    directly.
-import { describe, expect, it, vi } from "vitest";
+// A required but unresolved proxy must never fall through to direct egress.
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/models", () => ({
   getProxyPoolById: vi.fn(),
 }));
 
+const dial = vi.hoisted(() => ({ dns: vi.fn(), net: vi.fn(), https: vi.fn() }));
+vi.mock("dns", () => ({ Resolver: dial.dns }));
+vi.mock("net", () => ({ connect: dial.net }));
+vi.mock("https", () => ({ request: dial.https }));
+
+const nativeFetch = vi.fn(async () => new Response());
+const directFetch = vi.fn(async () => new Response());
+vi.stubGlobal("fetch", nativeFetch);
+
 const { getProxyPoolById } = await import("@/models");
 const { resolveConnectionProxyConfig } = await import("../../src/lib/network/connectionProxy.js");
 const { proxyAwareFetch } = await import("../../open-sse/utils/proxyFetch.js");
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  for (const name of ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"]) {
+    vi.stubEnv(name, "");
+    vi.stubEnv(name.toLowerCase(), "");
+  }
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 describe("strict pool keeps strictProxy when the pool is unusable (#4333)", () => {
   it("keeps strictProxy for an inactive strict pool", async () => {
@@ -67,21 +75,28 @@ describe("strictProxy refuses a direct connection (#4333)", () => {
     ).rejects.toThrow(/strictProxy/);
   });
 
-  it("does not block a caller that sets strictProxy with no proxy configured", async () => {
-    // The Qoder executor passes strictProxy:true to mean "do not replay this
-    // request directly if the proxy fails" — a replayed COSY signature gets a
-    // 403. With nothing configured it must still reach the network.
-    await expect(
-      proxyAwareFetch("https://nonexistent.invalid/v1/chat", {}, { strictProxy: true }),
-    ).rejects.not.toThrow(/strictProxy/);
+  it("rejects unresolved strict proxy before special-host DNS or any dial", async () => {
+    await expect(proxyAwareFetch("https://cloudcode-pa.googleapis.com/v1/test", { directFetch }, {
+      proxyPoolId: "required-pool", strictProxy: true,
+    })).rejects.toThrow(/strictProxy/);
+    expect(dial.dns).not.toHaveBeenCalled();
+    expect(dial.net).not.toHaveBeenCalled();
+    expect(dial.https).not.toHaveBeenCalled();
+    expect(nativeFetch).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
   });
 
-  it("does not block a request when strictProxy is off", async () => {
-    // No proxy, not strict: the call is allowed to reach the network layer.
-    // It fails on DNS here, which is fine — what matters is that the refusal
-    // is NOT the strictProxy guard.
-    await expect(
-      proxyAwareFetch("https://nonexistent.invalid/v1/chat", {}, { strictProxy: false }),
-    ).rejects.not.toThrow(/strictProxy/);
+  it("does not dial a relay or direct transport on explicit resolver errors", async () => {
+    await expect(proxyAwareFetch("https://example.invalid/v1/chat", { directFetch }, {
+      source: "error", vercelRelayUrl: "https://relay.invalid/",
+    })).rejects.toThrow(/policy unavailable/);
+    expect(nativeFetch).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("permits direct egress with strictProxy=%s and no configured proxy", async (strictProxy) => {
+    const response = await proxyAwareFetch("https://example.invalid/v1/chat", { directFetch }, { strictProxy });
+    expect(response.ok).toBe(true);
+    expect(directFetch).toHaveBeenCalledTimes(1);
   });
 });
