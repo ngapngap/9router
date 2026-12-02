@@ -232,79 +232,144 @@ export async function getActiveRequests() {
   return { activeRequests, recentRequests, errorProvider };
 }
 
-export async function saveRequestUsage(entry) {
-  try {
-    const db = await getAdapter();
+const MAX_USAGE_BATCH = 64;
+const USAGE_FLUSH_DELAY_MS = 10;
+// Next.js entry points can load separate module copies in the same Node process.
+const usageQueue = globalThis[Symbol.for("9router.usageQueue")] ??= {
+  pending: [], inFlight: null, timer: null,
+};
 
-    if (!entry.timestamp) entry.timestamp = new Date().toISOString();
-    entry.cost = await calculateCost(entry.provider, entry.model, entry.tokens);
+function insertUsageHistory(db, entry) {
+  const tokens = entry.tokens || {};
+  const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
+  const completionTokens = tokens.completion_tokens || tokens.output_tokens || 0;
 
-    const tokens = entry.tokens || {};
-    const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
-    const completionTokens = tokens.completion_tokens || tokens.output_tokens || 0;
+  const existing = db.get(
+    `SELECT id, endpoint FROM usageHistory
+     WHERE timestamp = ?
+       AND COALESCE(provider, '') = COALESCE(?, '')
+       AND COALESCE(model, '') = COALESCE(?, '')
+       AND COALESCE(connectionId, '') = COALESCE(?, '')
+       AND COALESCE(apiKey, '') = COALESCE(?, '')
+       AND promptTokens = ?
+       AND completionTokens = ?
+     ORDER BY id DESC LIMIT 1`,
+    [
+      entry.timestamp, entry.provider || null, entry.model || null,
+      entry.connectionId || null, entry.apiKey || null,
+      promptTokens, completionTokens,
+    ]
+  );
 
-    let inserted = false;
-
-    // All 3 writes (history insert, daily upsert, lifetime counter) in ONE transaction.
-    // better-sqlite3 is sync → no JS yield mid-transaction → no race in same process.
-    db.transaction(() => {
-      const existing = db.get(
-        `SELECT id, endpoint FROM usageHistory
-         WHERE timestamp = ?
-           AND COALESCE(provider, '') = COALESCE(?, '')
-           AND COALESCE(model, '') = COALESCE(?, '')
-           AND COALESCE(connectionId, '') = COALESCE(?, '')
-           AND COALESCE(apiKey, '') = COALESCE(?, '')
-           AND promptTokens = ?
-           AND completionTokens = ?
-         ORDER BY id DESC LIMIT 1`,
-        [
-          entry.timestamp, entry.provider || null, entry.model || null,
-          entry.connectionId || null, entry.apiKey || null,
-          promptTokens, completionTokens,
-        ]
-      );
-
-      if (existing) {
-        if (!existing.endpoint && entry.endpoint) {
-          db.run(`UPDATE usageHistory SET endpoint = ? WHERE id = ?`, [entry.endpoint, existing.id]);
-        }
-        return;
-      }
-
-      db.run(
-        `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          entry.timestamp, entry.provider || null, entry.model || null,
-          entry.connectionId || null, entry.apiKey || null, entry.endpoint || null,
-          promptTokens, completionTokens, entry.cost || 0, entry.status || "ok",
-          stringifyJson(tokens), stringifyJson({}),
-        ]
-      );
-
-      const dateKey = getLocalDateKey(entry.timestamp);
-      const row = db.get(`SELECT data FROM usageDaily WHERE dateKey = ?`, [dateKey]);
-      const day = row ? parseJson(row.data, {}) : {
-        requests: 0, promptTokens: 0, completionTokens: 0, cost: 0,
-        byProvider: {}, byModel: {}, byAccount: {}, byApiKey: {}, byEndpoint: {},
-      };
-      aggregateEntryToDay(day, entry);
-      db.run(`INSERT INTO usageDaily(dateKey, data) VALUES(?, ?) ON CONFLICT(dateKey) DO UPDATE SET data = excluded.data`, [dateKey, stringifyJson(day)]);
-
-      // Atomic counter increment in same transaction
-      const cur = db.get(`SELECT value FROM _meta WHERE key = 'totalRequestsLifetime'`);
-      const next = (cur ? parseInt(cur.value, 10) : 0) + 1;
-      db.run(`INSERT INTO _meta(key, value) VALUES('totalRequestsLifetime', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [String(next)]);
-      inserted = true;
-    });
-
-    if (inserted) {
-      pushToRing(entry);
-      scheduleStatsEvent("update", 250);
+  if (existing) {
+    if (!existing.endpoint && entry.endpoint) {
+      db.run(`UPDATE usageHistory SET endpoint = ? WHERE id = ?`, [entry.endpoint, existing.id]);
     }
-  } catch (e) {
-    console.error("Failed to save usage stats:", e);
+    return false;
   }
+
+  db.run(
+    `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      entry.timestamp, entry.provider || null, entry.model || null,
+      entry.connectionId || null, entry.apiKey || null, entry.endpoint || null,
+      promptTokens, completionTokens, entry.cost || 0, entry.status || "ok",
+      stringifyJson(tokens), stringifyJson({}),
+    ]
+  );
+
+  return true;
+}
+
+function commitUsageDate(db, dateKey, entries) {
+  return db.transaction(() => {
+    const inserted = entries.filter((entry) => insertUsageHistory(db, entry));
+    if (!inserted.length) return inserted;
+
+    const row = db.get(`SELECT data FROM usageDaily WHERE dateKey = ?`, [dateKey]);
+    const day = row ? parseJson(row.data, {}) : {};
+    for (const entry of inserted) aggregateEntryToDay(day, entry);
+    db.run(`INSERT INTO usageDaily(dateKey, data) VALUES(?, ?) ON CONFLICT(dateKey) DO UPDATE SET data = excluded.data`, [dateKey, stringifyJson(day)]);
+    db.run(`INSERT INTO _meta(key, value) VALUES('totalRequestsLifetime', ?) ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + excluded.value`, [String(inserted.length)]);
+    return inserted;
+  });
+}
+
+function scheduleUsageFlush() {
+  if (usageQueue.timer || usageQueue.inFlight || !usageQueue.pending.length) return;
+  usageQueue.timer = setTimeout(() => {
+    usageQueue.timer = null;
+    flushUsageBatch().catch(() => {}); // Failed writes are reported by the batch itself.
+  }, USAGE_FLUSH_DELAY_MS);
+}
+
+function flushUsageBatch() {
+  if (usageQueue.inFlight) return usageQueue.inFlight;
+  if (!usageQueue.pending.length) return Promise.resolve();
+  const batch = usageQueue.pending.splice(0, MAX_USAGE_BATCH);
+  usageQueue.inFlight = (async () => {
+    const groups = new Map();
+    const failures = [];
+    try {
+      const db = await getAdapter();
+      // Lookups may yield; no async work happens within the SQLite transaction.
+      await Promise.all(batch.map(async ({ entry }) => {
+        entry.cost = await calculateCost(entry.provider, entry.model, entry.tokens);
+      }));
+      for (const { entry } of batch) {
+        const dateKey = getLocalDateKey(entry.timestamp);
+        if (!groups.has(dateKey)) groups.set(dateKey, []);
+        groups.get(dateKey).push(entry);
+      }
+      for (const [dateKey, entries] of groups) {
+        try {
+          const inserted = commitUsageDate(db, dateKey, entries);
+          for (const entry of inserted) pushToRing(entry);
+          if (inserted.length) scheduleStatsEvent("update", 250);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      for (const { resolve } of batch) resolve();
+    }
+    if (failures.length) {
+      for (const error of failures) console.error("Failed to save usage stats:", error);
+      throw new AggregateError(failures, "One or more usage writes failed");
+    }
+  })().finally(() => {
+    usageQueue.inFlight = null;
+    scheduleUsageFlush();
+  });
+  return usageQueue.inFlight;
+}
+
+export async function flushUsageQueue() {
+  const failures = [];
+  while (usageQueue.inFlight || usageQueue.pending.length) {
+    if (usageQueue.timer) {
+      clearTimeout(usageQueue.timer);
+      usageQueue.timer = null;
+    }
+    try { await flushUsageBatch(); } catch (error) { failures.push(...error.errors); }
+  }
+  if (failures.length) throw new AggregateError(failures, "Usage queue drain failed");
+}
+
+export async function saveRequestUsage(entry) {
+  const queued = { ...entry, timestamp: entry.timestamp || new Date().toISOString(), tokens: { ...entry.tokens } };
+  return new Promise((resolve) => {
+    usageQueue.pending.push({ entry: queued, resolve });
+    if (usageQueue.pending.length >= MAX_USAGE_BATCH && !usageQueue.inFlight) {
+      clearTimeout(usageQueue.timer);
+      usageQueue.timer = null;
+      flushUsageBatch().catch(() => {});
+    } else {
+      scheduleUsageFlush();
+    }
+  });
 }
 
 export async function getUsageHistory(filter = {}) {
