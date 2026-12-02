@@ -23,6 +23,8 @@ let started = false;
 let intervalHandle = null;
 let initialTimeoutHandle = null;
 let tickRunning = false;
+let activeScheduledTick;
+let schedulerGeneration = 0;
 
 function isNonServerRuntime() {
   if (typeof window !== "undefined") return true;
@@ -147,6 +149,7 @@ export async function runPointsRecheckTick(deps = {}) {
     console.log(`[PointsRecheck] probing ${due.length} connection(s) whose wallet is due`);
 
     for (const conn of due) {
+      if (deps.shouldStop?.()) break;
       try {
         await recheckPointsForConnection(conn, deps);
       } catch (err) {
@@ -175,11 +178,13 @@ export function startPointsRecheck({ intervalMs } = {}) {
   started = true;
   globalThis.__pointsRecheckStarted = true;
   const period = Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : DEFAULT_INTERVAL_MS;
+  const generation = ++schedulerGeneration;
   const safeTick = () => {
-    runPointsRecheckTick().catch((err) => {
+    if (activeScheduledTick || generation !== schedulerGeneration) return;
+    activeScheduledTick = runPointsRecheckTick({ shouldStop: () => generation !== schedulerGeneration }).catch((err) => {
       log.warn("POINTS_RECHECK", "unhandled tick rejection (swallowed)", {
         error: err?.message ?? String(err),
-      });
+      }).finally(() => { activeScheduledTick = null; });
     });
   };
 
@@ -192,6 +197,7 @@ export function startPointsRecheck({ intervalMs } = {}) {
 }
 
 export function stopPointsRecheck() {
+  schedulerGeneration++;
   if (initialTimeoutHandle) {
     clearTimeout(initialTimeoutHandle);
     initialTimeoutHandle = null;
@@ -202,4 +208,5 @@ export function stopPointsRecheck() {
   }
   started = false;
   globalThis.__pointsRecheckStarted = false;
+  return activeScheduledTick;
 }

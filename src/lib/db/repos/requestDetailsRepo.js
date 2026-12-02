@@ -1,3 +1,4 @@
+import { getShutdownHooks } from "../../shutdownHooks.js";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 
@@ -56,7 +57,8 @@ async function getObservabilityConfig() {
 
 let writeBuffer = [];
 let flushTimer = null;
-let isFlushing = false;
+let flushPromise = null;
+const pendingSaves = new Set();
 
 function sanitizeHeaders(headers) {
   if (!headers || typeof headers !== "object") return {};
@@ -85,10 +87,14 @@ function truncateField(obj, maxSize) {
   return obj || {};
 }
 
-async function flushToDatabase() {
-  if (isFlushing) return;
-  if (writeBuffer.length === 0) return;
-  isFlushing = true;
+function flushToDatabase() {
+  if (flushPromise) return flushPromise;
+  if (writeBuffer.length === 0) return Promise.resolve();
+  flushPromise = writeDetails().finally(() => { flushPromise = null; });
+  return flushPromise;
+}
+
+async function writeDetails() {
   try {
     // Drain entire buffer (loop in case more pushed during await)
     while (writeBuffer.length > 0) {
@@ -134,12 +140,19 @@ async function flushToDatabase() {
     }
   } catch (e) {
     console.error("[requestDetailsRepo] Batch write failed:", e);
-  } finally {
-    isFlushing = false;
+    throw e;
   }
 }
 
-export async function saveRequestDetail(detail) {
+export function saveRequestDetail(detail) {
+  const pending = queueRequestDetail(detail);
+  pendingSaves.add(pending);
+  const done = () => pendingSaves.delete(pending);
+  pending.then(done, done);
+  return pending;
+}
+
+async function queueRequestDetail(detail) {
   const config = await getObservabilityConfig();
   if (!config.enabled) {return;}
 
@@ -203,21 +216,11 @@ export async function getRequestDetailById(id) {
   return row ? parseJson(row.data, null) : null;
 }
 
-const _shutdownHandler = async () => {
+async function flushRequestDetails() {
+  // Some terminal callbacks fire-and-forget the async config lookup before enqueueing.
+  await Promise.all([...pendingSaves]);
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-  if (writeBuffer.length > 0) await flushToDatabase();
-};
-
-function ensureShutdownHandler() {
-  process.off("beforeExit", _shutdownHandler);
-  process.off("SIGINT", _shutdownHandler);
-  process.off("SIGTERM", _shutdownHandler);
-  process.off("exit", _shutdownHandler);
-
-  process.on("beforeExit", _shutdownHandler);
-  process.on("SIGINT", _shutdownHandler);
-  process.on("SIGTERM", _shutdownHandler);
-  process.on("exit", _shutdownHandler);
+  await flushToDatabase();
 }
 
-ensureShutdownHandler();
+getShutdownHooks().flush.add(flushRequestDetails);
