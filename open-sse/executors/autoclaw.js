@@ -35,7 +35,6 @@ const QUOTA_WORDS = /额度|余额|积分|用完|用尽|quota|insufficient[_ ]?(
 const PAYWALL_CODE = "810001";
 const PAYVIEW_KINDS = new Set(["pay-view", "pay-cn", "upgrade", "subscribe"]);
 // How long a parsed refusal is remembered as "the last error" for the refresh shortcut.
-const REFUSAL_MEMORY_MS = 30 * 1000;
 const BANNED_WORDS = /\bbanned\b|封禁|封号|账号异常|账户异常|account (has been |is |was )?(suspended|frozen|disabled|blocked|restricted)/i;
 // AutoClaw's queue system answers a request it will not start right now with HTTP 200 and
 // an SSE stream that never carries an assistant delta:
@@ -388,10 +387,6 @@ class AutoClawExecutorBase extends DefaultExecutor {
         const d = JSON.parse(bodyText);
         const message = String(d?.message ?? d?.msg ?? d?.error?.message ?? "");
         const code = d?.code ?? d?.error?.code ?? null;
-        if (String(code) === "810000" || QUOTA_WORDS.test(message)) {
-          this.lastPaywall = Date.now();
-          return { status: 429, message: "AutoClaw: " + (message || "quota exhausted"), resetsAtMs: null };
-        }
         if (String(code) === "410004" || BANNED_WORDS.test(message)) {
           return { status: 403, message: "AutoClaw: " + (message || "account refused"), keepSignIn: true };
         }
@@ -402,15 +397,6 @@ class AutoClawExecutorBase extends DefaultExecutor {
 }
 
 export class AutoClawExecutor extends AutoClawExecutorBase {
-  /**
-   * True when the last error this executor produced was a paywall / no-points refusal.
-   * A refused account answers the same way after a token refresh, so chatCore must
-   * not spend a refresh and a duplicate request on it.
-   */
-  lastRefusalWasPaywall(withinMs = REFUSAL_MEMORY_MS) {
-    return Boolean(this.lastPaywall && Date.now() - this.lastPaywall <= withinMs);
-  }
-
   /**
    * A paywall / no-points refusal, or null.
    *
@@ -424,7 +410,6 @@ export class AutoClawExecutor extends AutoClawExecutorBase {
    */
   readPaywall(response, bodyText) {
     const status = Number(response?.status);
-    if (status !== 402 && status !== 403) return null;
     let message = "";
     let code = null;
     let kind = null;
@@ -435,11 +420,10 @@ export class AutoClawExecutor extends AutoClawExecutorBase {
       kind = d?.action?.kind ?? d?.error?.action?.kind ?? null;
     } catch { /* not JSON: fall through to the word list below */ }
 
-    const paywall = String(code) === PAYWALL_CODE
-      || (kind && PAYVIEW_KINDS.has(String(kind)))
-      || QUOTA_WORDS.test(message);
-    if (!paywall) return null;
-    this.lastPaywall = Date.now();
+    const quota = String(code) === "810000" || QUOTA_WORDS.test(message);
+    const paywall = (status === 401 || status === 402 || status === 403)
+      && (String(code) === PAYWALL_CODE || (kind && PAYVIEW_KINDS.has(String(kind))));
+    if (!paywall && !quota) return null;
     return {
       status: 429,
       message: "AutoClaw: " + (message || (kind === "pay-view" ? "plan does not include this model" : "no quota left on this account")),
@@ -562,7 +546,6 @@ export class AutoClawExecutor extends AutoClawExecutorBase {
     // token refresh (a queue slot does not improve because the token was re-minted).
     const peeked = await queueRefusal(result.response, options?.signal);
     if (!peeked) return result;
-    if (peeked.queued) this.lastPaywall = Date.now();
     return { ...result, response: peeked.response };
   }
 }

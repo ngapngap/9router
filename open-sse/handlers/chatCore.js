@@ -458,24 +458,17 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     }
   }
 
-  // Handle 401/403 - try token refresh (skip for noAuth providers).
-  // A refused account (no points, plan does not include the model) answers 401/403
-  // but is not refreshed into health: the executor that parsed it says so, and
-  // refreshing would spend a token round-trip plus an identical retry on the same
-  // dead account before the account loop is even reached.
-  let refusedWithoutRefresh = typeof executor.lastRefusalWasPaywall === "function"
-    && executor.lastRefusalWasPaywall();
-  if (!refusedWithoutRefresh && !providerResponse.ok && typeof executor.readPaywall === "function") {
-    // Parse the body up-front so a paywall sets lastPaywall before the refresh
-    // check (parseUpstreamError runs later, after the refresh decision).
+  // Classify only this account attempt's response. A queue has already become 429;
+  // another attempt's queue/paywall must never suppress a refreshable 401/403.
+  const authFailure = providerResponse.status === HTTP_STATUS.UNAUTHORIZED
+    || providerResponse.status === HTTP_STATUS.FORBIDDEN;
+  let refusedWithoutRefresh = false;
+  if (authFailure && !executor.noAuth && typeof executor.readPaywall === "function") {
     try {
-      const text = await providerResponse.clone().text();
-      executor.readPaywall(providerResponse, text);
-      refusedWithoutRefresh = executor.lastRefusalWasPaywall();
+      refusedWithoutRefresh = Boolean(executor.readPaywall(providerResponse, await providerResponse.clone().text()));
     } catch {}
   }
-  if (!executor.noAuth && !refusedWithoutRefresh
-    && (providerResponse.status === HTTP_STATUS.UNAUTHORIZED || providerResponse.status === HTTP_STATUS.FORBIDDEN)) {
+  if (!executor.noAuth && authFailure && !refusedWithoutRefresh) {
     try {
       // Mutate credentials after each successful refresh: rotating refresh_token
       // providers (xAI/grok-cli) issue a new RT on every refresh; without this,
