@@ -1,5 +1,6 @@
 import { BaseExecutor } from "./base.js";
 import { PROVIDERS } from "../config/providers.js";
+import { refreshProviderCredentials } from "../services/oauthCredentialManager.js";
 import { normalizeResponsesInput } from "../translator/formats/responsesApi.js";
 import { getModelUpstreamId, getProviderModels } from "../config/providerModels.js";
 import { getThinkingLevels } from "../providers/thinkingLevels.js";
@@ -218,6 +219,11 @@ export class CodexExecutor extends BaseExecutor {
   buildUrl(model, stream, urlIndex, credentials, requestContext) {
     const base = super.buildUrl(model, stream, urlIndex, credentials);
     return requestContext?.compact ? `${base}/compact` : base;
+  }
+
+  async refreshCredentials(credentials, log, proxyOptions = null) {
+    if (!credentials?.refreshToken) return null;
+    return refreshProviderCredentials("codex", credentials, log, proxyOptions);
   }
 
   async execute(args) {
