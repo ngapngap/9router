@@ -1,3 +1,11 @@
+# v0.5.122 (2026-12-02)
+
+## Features
+- **AutoClaw**: bulk-import accounts from Agent2API export files — new `POST /api/oauth/autoclaw/bulk-import` accepts one or many account JSONs (array / single / `{accounts:[]}`) with the gateway export field names (`accessToken`/`token`, `refreshToken`, `tokenExpiresAt`, `userId`, `deviceId`, `region`); serial inserts with per-item error reporting and no token echo. Dashboard gets an "Import Files" button on the AutoClaw provider (multi-file picker + drag-drop + paste JSON) so accounts no longer need pasting one token at a time (verified end-to-end against the live dashboard with a real export)
+
+## Fixes
+- **Cluster timeout**: `FETCH_CONNECT_TIMEOUT_MS=120000` in the oracle compose — the default 250s fetch connect timer measured "no response header yet" (upstream prefill) and killed big-context sessions (~400k-token bodies 502'd at 249s), locking every swept account for 30s and cascading pool-wide 502s
+
 # v0.5.121 (2026-12-02)
 
 ## Fixes
