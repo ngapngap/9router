@@ -3,7 +3,7 @@ import { FORMATS } from "../translator/formats.js";
 import { PROVIDERS } from "../config/providers.js";
 import { liftReasoningAliases } from "../translator/concerns/reasoning.js";
 import { trackPendingRequest, appendRequestLog } from "@/lib/usageDb.js";
-import { extractUsage, mergeUsage, hasValidUsage, estimateUsage, logUsage, addBufferToUsage, filterUsageForFormat, COLORS } from "./usageTracking.js";
+import { extractUsage, mergeUsage, hasValidUsage, estimateRawUsage, logUsage, addBufferToUsage, filterUsageForFormat, COLORS } from "./usageTracking.js";
 import { parseSSELine, hasValuableContent, fixInvalidId, formatSSE, ensureStreamToolCallIds, emitStreamErrorFrame } from "./streamHelpers.js";
 import { HTTP_STATUS, TRUNCATED_STREAM_MESSAGE } from "../config/runtimeConfig.js";
 import { restoreToolNames } from "./opencodeFingerprint.js";
@@ -170,6 +170,17 @@ export function createSSEStream(options = {}) {
     : null;
 
   let totalContentLength = 0;
+  // Keep speculative estimates out of the upstream usage accumulator. A later
+  // reported trailer must replace the estimate, not merge with it by field.
+  let estimatedUsage;
+  let estimatedAtContentLength;
+  const rawEstimate = (format) => {
+    if (estimatedAtContentLength !== totalContentLength) {
+      estimatedUsage = estimateRawUsage(body, totalContentLength, format);
+      estimatedAtContentLength = totalContentLength;
+    }
+    return estimatedUsage;
+  };
   let accumulatedContent = "";
   let accumulatedThinking = "";
   let ttftAt = null;
@@ -257,8 +268,7 @@ export function createSSEStream(options = {}) {
     let finalUsage = isPassthrough ? usage : state?.usage;
 
     if (!hasValidUsage(finalUsage) && totalContentLength > 0) {
-      finalUsage = estimateUsage(body, totalContentLength, isPassthrough ? FORMATS.OPENAI : sourceFormat);
-      if (isPassthrough) usage = finalUsage; else state.usage = finalUsage;
+      finalUsage = rawEstimate(isPassthrough ? FORMATS.OPENAI : sourceFormat);
     }
 
     if (hasValidUsage(finalUsage)) {
@@ -641,15 +651,9 @@ export function createSSEStream(options = {}) {
               if (responsesTerminal) openAIResponsesTerminalSeen = true;
 
               const isFinishChunk = parsed.choices?.[0]?.finish_reason;
-              if (isFinishChunk && !hasValidUsage(parsed.usage)) {
-                const estimated = estimateUsage(body, totalContentLength, FORMATS.OPENAI);
-                parsed.usage = filterUsageForFormat(estimated, FORMATS.OPENAI);
-                output = `data: ${JSON.stringify(parsed)}\n`;
-                usage = estimated;
-                injectedUsage = true;
-              } else if (isFinishChunk && usage) {
-                const buffered = addBufferToUsage(usage);
-                parsed.usage = filterUsageForFormat(buffered, FORMATS.OPENAI);
+              if (isFinishChunk) {
+                const rawUsage = hasValidUsage(usage) ? usage : rawEstimate(FORMATS.OPENAI);
+                parsed.usage = filterUsageForFormat(addBufferToUsage(rawUsage), FORMATS.OPENAI);
                 output = `data: ${JSON.stringify(parsed)}\n`;
                 injectedUsage = true;
               } else if (idFixed || fieldsInjected || toolCallIdFixed || toolNameRestored) {
@@ -834,16 +838,13 @@ export function createSSEStream(options = {}) {
               continue; // Skip this empty chunk
             }
 
-            // Inject estimated usage if finish chunk has no valid usage
+            // Only the client's finish frame gets the compatibility buffer.
             const isFinishChunk = item.type === "message_delta" || item.choices?.[0]?.finish_reason;
-            if (state.finishReason && isFinishChunk && !hasValidUsage(item.usage) && totalContentLength > 0) {
-              const estimated = estimateUsage(body, totalContentLength, sourceFormat);
-              item.usage = filterUsageForFormat(estimated, sourceFormat); // Filter + already has buffer
-              state.usage = estimated;
-            } else if (state.finishReason && isFinishChunk && state.usage) {
-              // Add buffer and filter usage for client (but keep original in state.usage for logging)
-              const buffered = addBufferToUsage(state.usage);
-              item.usage = filterUsageForFormat(buffered, sourceFormat);
+            if (state.finishReason && isFinishChunk) {
+              const rawUsage = hasValidUsage(state.usage) ? state.usage
+                : hasValidUsage(item.usage) ? item.usage
+                  : totalContentLength > 0 ? rawEstimate(sourceFormat) : state.usage;
+              if (rawUsage) item.usage = filterUsageForFormat(addBufferToUsage(rawUsage), sourceFormat);
             }
 
             const output = formatSSE(item, sourceFormat);
