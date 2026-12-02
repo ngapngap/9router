@@ -75,6 +75,29 @@ describe("AutoClaw zwork_queue refusal behind HTTP 200", () => {
     expect(executor.lastRefusalWasPaywall()).toBe(true);
   });
 
+  it("replays the outstanding first read exactly once when it resolves just after the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      let upstream;
+      vi.mocked(proxyAwareFetch).mockResolvedValue(new Response(new ReadableStream({
+        start(controller) { upstream = controller; },
+      }), { headers: { "Content-Type": "text/event-stream" } }));
+      const execution = execute(new AutoClawExecutor());
+      await vi.advanceTimersByTimeAsync(10_000);
+      const { response } = await execution;
+      const collecting = response.text();
+      const encoder = new TextEncoder();
+      await vi.advanceTimersByTimeAsync(1);
+      const split = HEALTHY_SSE.indexOf("\n") + 1;
+      upstream.enqueue(encoder.encode(HEALTHY_SSE.slice(0, split)));
+      upstream.enqueue(encoder.encode(HEALTHY_SSE.slice(split)));
+      upstream.close();
+      expect(await collecting).toBe(HEALTHY_SSE);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("leaves a healthy stream byte-identical and un-delayed", async () => {
     vi.mocked(proxyAwareFetch).mockResolvedValue(sse(HEALTHY_SSE));
 

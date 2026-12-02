@@ -291,13 +291,16 @@ async function queueRefusal(response, signal = null) {
   let text = "";
   let timer = null;
   let ended = false;
+  let pendingRead = null;
   const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve("__deadline__"), QUEUE_PEEK_MS); });
 
   try {
     while (text.length < QUEUE_PEEK_BYTES) {
       if (signal?.aborted) break; // client gone: fail open, the stream layer reports it
-      const res = await Promise.race([reader.read(), deadline]);
-      if (res === "__deadline__") break; // bound reached: fail open
+      pendingRead = reader.read();
+      const res = await Promise.race([pendingRead, deadline]);
+      if (res === "__deadline__") break; // hand the outstanding read to replay
+      pendingRead = null;
       const { done, value } = res;
       if (done) { ended = true; break; }
       head.push(value);
@@ -343,7 +346,9 @@ async function queueRefusal(response, signal = null) {
     async pull(controller) {
       if (ended) { controller.close(); return; }
       try {
-        const { done, value } = await reader.read();
+        const read = pendingRead ?? reader.read();
+        pendingRead = null;
+        const { done, value } = await read;
         if (done) { controller.close(); return; }
         controller.enqueue(value);
       } catch (err) {
