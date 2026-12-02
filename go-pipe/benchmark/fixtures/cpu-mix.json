@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "status": "unmeasured",
+  "baselineVariant": "gdoa-coalesced",
+  "stratifyBy": ["provider", "effectiveEgress", "clientFormat", "upstreamFormat", "shape", "promptByteTier", "outputTokenTier"],
+  "dimensions": {
+    "effectiveEgress": ["verified-direct", "verified-proxy-pool", "verified-proxy-connection", "verified-relay", "unknown-or-refused"],
+    "shape": ["stream-success", "queue-or-error", "nonstream-or-forced-json", "other"],
+    "promptByteTier": ["below-250000", "at-least-250000", "unknown"],
+    "outputTokenTier": ["at-most-200", "201-through-2999", "at-least-3000", "unreported"]
+  },
+  "candidateLanes": [
+    {
+      "lane": "autoclaw-direct-openai-sse",
+      "match": {"provider": "autoclaw", "effectiveEgress": "verified-direct", "clientFormat": "openai", "upstreamFormat": "openai", "shape": "stream-success"},
+      "fixtureCases": ["autoclaw-direct-200", "autoclaw-direct-3000", "autoclaw-direct-redacted-3000"],
+      "needs": ["independent per-attempt effective-egress evidence", "golden parity", "matched benchmark settings"]
+    },
+    {
+      "lane": "chat-sse-to-responses",
+      "match": {"effectiveEgress": "verified-direct", "clientFormat": "openai-responses", "upstreamFormat": "openai", "shape": "stream-success"},
+      "fixtureCases": ["chat-to-responses-200", "chat-to-responses-3000"],
+      "needs": ["independent provider and egress eligibility", "golden parity", "matched benchmark settings"],
+      "eligibleByDefault": false
+    }
+  ],
+  "residual": "Keep all other requests in the total, including proxy/pool/relay/unknown egress, refusals, unsupported providers and formats, and JSON/forced-SSE conversions. Unknown lanes are not eligible.",
+  "requiredOperatorEvidence": [
+    "immutable coalesced Node baseline ref and patch digest/provenance",
+    "reviewed observation window and coverage of the full workload, including residuals",
+    "effective egress per attempt, without credentials or raw requests",
+    "for every exclusive stratum: request count, baseline user+system CPU attributed to stratum, and uncertainty or lower/upper bound",
+    "explain and retain unattributable CPU in the total as residual",
+    "same quota, traffic, logging, persistent accounting and policy for CPU/request comparisons"
+  ],
+  "coverageFormula": "sum(verified eligible baseline CPU) / sum(all baseline CPU including residual)",
+  "projectionFormula": "sum(eligible baseline CPU * measured per-stratum candidate/baseline CPU ratio + unchanged residual CPU) / sum(all baseline CPU)",
+  "observations": null
+}
