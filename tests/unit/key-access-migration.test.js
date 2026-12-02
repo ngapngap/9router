@@ -62,8 +62,9 @@ describe("apiKeys access columns: upgrade from the previous schema", () => {
     expect((await db.getApiKeyByKey("sk-legacy-one")).access.restricted).toBe(false);
 
     // The schema bump took the pre-change safety backup.
+    const { SCHEMA_VERSION } = await import("@/lib/db/schema.js");
     const backups = fs.readdirSync(path.join(tempDir, "db", "backups"));
-    expect(backups.some((d) => d.startsWith("schema-1-to-2"))).toBe(true);
+    expect(backups.some((d) => d.startsWith(`schema-1-to-${SCHEMA_VERSION}-`))).toBe(true);
   });
 
   it("persists access through update, new keys default to unrestricted", async () => {

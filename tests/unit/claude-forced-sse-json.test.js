@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { saveRequestUsage } from "@/lib/usageDb.js";
 
 vi.mock("@/lib/usageDb.js", () => ({
   appendRequestLog: vi.fn(async () => {}),
@@ -10,6 +11,8 @@ const { FORMATS } = await import("../../open-sse/translator/formats.js");
 const { handleForcedSSEToJson } = await import("../../open-sse/handlers/chatCore/sseToJsonHandler.js");
 const { translateNonStreamingResponse } = await import("../../open-sse/handlers/chatCore/nonStreamingHandler.js");
 
+beforeEach(() => vi.clearAllMocks());
+
 function context(raw, sourceFormat, targetFormat) {
   return {
     providerResponse: new Response(raw, { headers: { "content-type": "text/event-stream" } }),
@@ -20,6 +23,7 @@ function context(raw, sourceFormat, targetFormat) {
     body: { model: "test-model", stream: false, messages: [] },
     stream: false,
     requestStartTime: Date.now(),
+    attemptId: "forced-sse-attempt",
     connectionId: "test-connection",
     clientRawRequest: { endpoint: "/v1/messages" },
     trackDone: vi.fn(),
@@ -53,6 +57,8 @@ describe("Claude JSON clients behind forced-stream upstreams", () => {
       usage: { input_tokens: 12, output_tokens: 7 }
     });
     expect(json).not.toHaveProperty("choices");
+    expect(JSON.stringify(json)).not.toContain("forced-sse-attempt");
+    expect(saveRequestUsage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attemptId: "forced-sse-attempt" }));
     expect(json.content.filter(block => block.type === "text").map(block => block.text).join("")).toBe(text);
   });
 
@@ -74,6 +80,8 @@ describe("Claude JSON clients behind forced-stream upstreams", () => {
     expect(json.content).toEqual([{ type: "text", text: "partial" }]);
     expect(json.stop_reason).toBe("max_tokens");
     expect(json.usage).toEqual({ input_tokens: 8, output_tokens: 2 });
+    expect(JSON.stringify(json)).not.toContain("forced-sse-attempt");
+    expect(saveRequestUsage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attemptId: "forced-sse-attempt" }));
   });
 
   it("keeps an empty output as empty text rather than inventing a decision", async () => {

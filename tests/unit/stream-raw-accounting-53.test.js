@@ -42,10 +42,13 @@ beforeEach(() => {
     run: (sql, params = []) => db.prepare(sql).run(...params),
     transaction: (fn) => {
       db.exec("BEGIN");
-      try { fn(); db.exec("COMMIT"); } catch (error) { db.exec("ROLLBACK"); throw error; }
+      try { const result = fn(); db.exec("COMMIT"); return result; } catch (error) { db.exec("ROLLBACK"); throw error; }
     },
   };
-  for (const [name, definition] of Object.entries(TABLES)) db.exec(buildCreateTableSql(name, definition));
+  for (const [name, definition] of Object.entries(TABLES)) {
+    db.exec(buildCreateTableSql(name, definition));
+    for (const index of definition.indexes || []) db.exec(index);
+  }
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("network is not allowed"); }));
 });
 
@@ -60,7 +63,7 @@ afterEach(() => {
 async function runBilling(frames) {
   const log = { line: vi.fn() };
   const { onStreamComplete } = buildOnStreamComplete({
-    provider: "autoclaw", model: "billing", connectionId: "mock-connection",
+    provider: "autoclaw", model: "billing", attemptId: "billing-attempt", connectionId: "mock-connection",
     requestStartTime: Date.now(), body, stream: true, clientRawRequest: { endpoint: "/v1/chat/completions" }, log,
   });
   const complete = vi.fn(onStreamComplete);
@@ -89,7 +92,8 @@ describe("OpenAI streaming usage: DB and wire are separate", () => {
     const { finish, usage, row } = await runBilling([frame({ content: "abcdefgh" }), frame({}, "stop", reportedUsage), "[DONE]"]);
     expect(finish.usage).toEqual({ ...reportedUsage, prompt_tokens: 2040, total_tokens: 2051, cached_tokens: 10 });
     expect(usage).toMatchObject({ prompt_tokens: 40, completion_tokens: 11, cached_tokens: 10 });
-    expect(row).toMatchObject({ promptTokens: 40, completionTokens: 11 });
+    expect(row).toMatchObject({ attemptId: "billing-attempt", promptTokens: 40, completionTokens: 11 });
+    expect(JSON.stringify(finish)).not.toContain("billing-attempt");
     expect(JSON.parse(row.tokens)).toMatchObject({ prompt_tokens: 40, completion_tokens: 11, cached_tokens: 10 });
     expect(JSON.parse(row.tokens).estimated).toBeUndefined();
     expect(row.cost).toBeCloseTo((30 * 2 + 10 * 0.5 + 11 * 8) / 1e6, 12);

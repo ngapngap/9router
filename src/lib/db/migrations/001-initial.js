@@ -1,5 +1,5 @@
-// Initial schema bootstrap. For fresh DB this creates all tables/indexes.
-// For existing DB at version 0 (legacy unstamped), it's idempotent (IF NOT EXISTS).
+// Initial table bootstrap. The additive sync installs indexes after adding
+// missing columns to existing, unstamped databases.
 import { TABLES, buildCreateTableSql } from "../schema.js";
 
 export default {
@@ -8,7 +8,6 @@ export default {
   up(db) {
     for (const [name, def] of Object.entries(TABLES)) {
       db.exec(buildCreateTableSql(name, def));
-      for (const idx of def.indexes || []) db.exec(idx);
     }
   },
 };

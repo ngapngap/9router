@@ -244,41 +244,26 @@ function insertUsageHistory(db, entry) {
   const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
   const completionTokens = tokens.completion_tokens || tokens.output_tokens || 0;
 
-  const existing = db.get(
-    `SELECT id, endpoint FROM usageHistory
-     WHERE timestamp = ?
-       AND COALESCE(provider, '') = COALESCE(?, '')
-       AND COALESCE(model, '') = COALESCE(?, '')
-       AND COALESCE(connectionId, '') = COALESCE(?, '')
-       AND COALESCE(apiKey, '') = COALESCE(?, '')
-       AND promptTokens = ?
-       AND completionTokens = ?
-     ORDER BY id DESC LIMIT 1`,
-    [
-      entry.timestamp, entry.provider || null, entry.model || null,
-      entry.connectionId || null, entry.apiKey || null,
-      promptTokens, completionTokens,
-    ]
-  );
-
-  if (existing) {
-    if (!existing.endpoint && entry.endpoint) {
-      db.run(`UPDATE usageHistory SET endpoint = ? WHERE id = ?`, [entry.endpoint, existing.id]);
-    }
-    return false;
-  }
-
-  db.run(
-    `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  // Without an identity, there is no safe way to tell a legacy write from a replay.
+  const attemptId = entry.attemptId || null;
+  const result = db.run(
+    `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta, attemptId)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(attemptId) WHERE attemptId IS NOT NULL DO NOTHING`,
     [
       entry.timestamp, entry.provider || null, entry.model || null,
       entry.connectionId || null, entry.apiKey || null, entry.endpoint || null,
       promptTokens, completionTokens, entry.cost || 0, entry.status || "ok",
-      stringifyJson(tokens), stringifyJson({}),
+      stringifyJson(tokens), stringifyJson({}), attemptId,
     ]
   );
 
-  return true;
+  if (result.changes > 0) return true;
+  // Keep filling missing endpoint metadata on a replay, without counting it again.
+  if (entry.endpoint) {
+    db.run(`UPDATE usageHistory SET endpoint = ? WHERE attemptId = ? AND (endpoint IS NULL OR endpoint = '')`, [entry.endpoint, attemptId]);
+  }
+  return false;
 }
 
 function commitUsageDate(db, dateKey, entries) {
