@@ -6,6 +6,7 @@ import { getUsageForProvider } from "open-sse/services/usage.js";
 import { isUnrecoverableRefreshError } from "open-sse/services/tokenRefresh.js";
 import { getExecutor } from "open-sse/executors/index.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { ensureOutboundProxyInitialized } from "@/lib/network/initOutboundProxy";
 import { USAGE_APIKEY_PROVIDERS } from "@/shared/constants/providers";
 
 // Detect auth-expired messages returned by usage providers instead of throwing
@@ -156,14 +157,20 @@ export async function GET(request, { params }) {
       return Response.json({ message: "Usage not available for this connection" });
     }
 
-    // Resolve connection proxy config; force strictProxy=false so quota/refresh fall back to direct on failure
+    const isCodex = connection.provider === "codex";
+    if (isCodex && !await ensureOutboundProxyInitialized()) {
+      return Response.json({ error: "Outbound routing unavailable" }, { status: 503 });
+    }
     const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
+    if (isCodex && proxyConfig.source === "error") {
+      return Response.json({ error: "Outbound routing unavailable" }, { status: 503 });
+    }
     const proxyOptions = {
       connectionProxyEnabled: proxyConfig.connectionProxyEnabled === true,
       connectionProxyUrl: proxyConfig.connectionProxyUrl || "",
       connectionNoProxy: proxyConfig.connectionNoProxy || "",
       vercelRelayUrl: proxyConfig.vercelRelayUrl || "",
-      strictProxy: false,
+      strictProxy: isCodex && proxyConfig.strictProxy === true,
     };
 
     // Refresh credentials only for OAuth connections (apikey has no token refresh)

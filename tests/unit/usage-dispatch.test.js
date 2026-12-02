@@ -13,7 +13,7 @@ vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
 
 const load = () => import("../../open-sse/services/usage.js");
 const SUPPORTED = [
-  "glm", "glm-cn", "workbuddy", "workbuddy-ai", "autoclaw", "kiro",
+  "glm", "glm-cn", "workbuddy", "workbuddy-ai", "autoclaw", "kiro", "codex",
   "kimi", "kimi-coding", "opencode-go", "opencode-zen", "ollama",
 ];
 
@@ -38,3 +38,23 @@ describe("usage dispatch", { timeout: 20_000 }, () => {
     }
   });
 });
+
+ it("dispatches Codex quota with the account and the same proxy options", async () => {
+   const { proxyAwareFetch } = await import("../../open-sse/utils/proxyFetch.js");
+   proxyAwareFetch.mockResolvedValueOnce(Response.json({
+     plan_type: "plus", rate_limit: { primary_window: { used_percent: 12 } },
+     code_review_rate_limit: { secondary_window: { used_percent: 30 } },
+     rate_limit_reset_credits: { available_count: 2 },
+   }));
+   const { getUsageForProvider } = await load();
+   const proxy = { strictProxy: true };
+   const result = await getUsageForProvider({
+     provider: "codex", accessToken: "mock", providerSpecificData: { chatgptAccountId: "mock-account" },
+   }, proxy);
+   expect(result).toMatchObject({ plan: "plus", resetCredits: { availableCount: 2 }, quotas: {
+     session: { used: 12 }, review_weekly: { used: 30 },
+   }});
+   expect(proxyAwareFetch).toHaveBeenLastCalledWith("https://chatgpt.com/backend-api/wham/usage", expect.objectContaining({
+     headers: expect.objectContaining({ "ChatGPT-Account-ID": "mock-account" }),
+   }), proxy);
+ });
