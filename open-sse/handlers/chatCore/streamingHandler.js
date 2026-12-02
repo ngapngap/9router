@@ -6,7 +6,7 @@ import { PROVIDERS } from "../../config/providers.js";
 import { HTTP_STATUS, STREAM_STALL_TIMEOUT_MS } from "../../config/runtimeConfig.js";
 import { buildAbortedResponsesTerminalBytes } from "../../utils/responsesStreamHelpers.js";
 import { buildStreamErrorBytes } from "../../utils/streamHelpers.js";
-import { buildRequestDetail, extractRequestConfig, saveUsageStats, formatDoneLine } from "./requestDetail.js";
+import { buildRequestDetail, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { saveRequestDetail } from "@/lib/usageDb.js";
 import { SSE_HEADERS_CORS as SSE_HEADERS } from "../../utils/sseConstants.js";
 import { upstreamResponseHeaders } from "../../utils/upstreamHeaders.js";
@@ -47,6 +47,17 @@ function buildTransformStream({ provider, sourceFormat, targetFormat, userAgent,
   // `onTruncated` rides along for the same-format case: an OpenAI→OpenAI stream can be cut
   // before its finish_reason just like a translated one, and is relayed line by line.
   return createPassthroughStreamWithLogger(provider, reqLogger, model, connectionId, body, onStreamComplete, apiKey, toolNameMap, onTruncated);
+}
+
+// The dashboard needs lifecycle and accounting metadata, not a second copy of
+// the conversation. Counts are O(1) even for large prompts or tool schemas.
+function summarizeStreamBody(body) {
+  return {
+    redacted: true,
+    ...(Array.isArray(body?.messages) && { messageCount: body.messages.length }),
+    ...(Array.isArray(body?.input) && { inputItemCount: body.input.length }),
+    ...(Array.isArray(body?.tools) && { toolCount: body.tools.length }),
+  };
 }
 
 /**
@@ -105,10 +116,10 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
     provider, model, connectionId,
     latency: { ttft: 0, total: Date.now() - requestStartTime },
     tokens: { prompt_tokens: 0, completion_tokens: 0 },
-    request: extractRequestConfig(body, stream),
-    providerRequest: finalBody || translatedBody || null,
-    providerResponse: "[Streaming - raw response not captured]",
-    response: { content: "[Streaming in progress...]", thinking: null, type: "streaming" },
+    request: { ...summarizeStreamBody(body), stream },
+    providerRequest: summarizeStreamBody(finalBody || translatedBody),
+    providerResponse: { redacted: true },
+    response: { type: "streaming", state: "in_progress", redacted: true },
     status: "success"
   }, { id: streamDetailId })).catch(err => {
     console.error("[RequestDetail] Failed to save streaming request:", err.message);
@@ -134,17 +145,21 @@ export function buildOnStreamComplete({ provider, model, connectionId, apiKey, r
       ttft: ttftAt ? ttftAt - requestStartTime : Date.now() - requestStartTime,
       total: Date.now() - requestStartTime
     };
-    const safeContent = contentObj?.content || "[Empty streaming response]";
-    const safeThinking = contentObj?.thinking || null;
 
     saveRequestDetail(buildRequestDetail({
       provider, model, connectionId,
       latency,
       tokens: usage || { prompt_tokens: 0, completion_tokens: 0 },
-      request: extractRequestConfig(body, stream),
-      providerRequest: finalBody || translatedBody || null,
-      providerResponse: safeContent,
-      response: { content: safeContent, thinking: safeThinking, type: "streaming" },
+      request: { ...summarizeStreamBody(body), stream },
+      providerRequest: summarizeStreamBody(finalBody || translatedBody),
+      providerResponse: { redacted: true },
+      response: {
+        type: "streaming",
+        state: status.truncated ? "truncated" : "complete",
+        hasContent: Boolean(contentObj?.content),
+        hasThinking: Boolean(contentObj?.thinking),
+        redacted: true,
+      },
       status: "success"
     }, { id: streamDetailId })).catch(err => {
       console.error("[RequestDetail] Failed to update streaming content:", err.message);
