@@ -13,5 +13,6 @@ services:
       PORT: "20128"
       HOSTNAME: "0.0.0.0"
       NODE_ENV: production
+      FETCH_CONNECT_TIMEOUT_MS: "120000"
       INITIAL_PASSWORD: "namdm"
       CLUSTER_WORKERS: "3"

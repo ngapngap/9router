@@ -23,6 +23,7 @@ import EditCompatibleNodeModal from "./EditCompatibleNodeModal";
 import AddCustomModelModal from "./AddCustomModelModal";
 import BulkImportCodexModal from "./BulkImportCodexModal";
 import BulkImportGrokCliModal from "./BulkImportGrokCliModal";
+import BulkImportAutoClawModal from "./BulkImportAutoClawModal";
 import CustomConfigCard from "./CustomConfigCard";
 import AutoPingScheduleModal from "./AutoPingScheduleModal";
 import WebLoginButton, { WEB_LOGIN_PROVIDERS } from "../components/WebLoginButton.js";
@@ -58,6 +59,7 @@ export default function ProviderDetailPage() {
   const [addConnectionError, setAddConnectionError] = useState("");
   const [showBulkImportCodex, setShowBulkImportCodex] = useState(false);
   const [showBulkImportGrokCli, setShowBulkImportGrokCli] = useState(false);
+  const [showBulkImportAutoClaw, setShowBulkImportAutoClaw] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [showEditNodeModal, setShowEditNodeModal] = useState(false);
   const [showBulkProxyModal, setShowBulkProxyModal] = useState(false);
@@ -1646,6 +1648,11 @@ export default function ProviderDetailPage() {
                         {translate("Bulk Add")}
                       </Button>
                     )}
+                    {providerId === "autoclaw" && (
+                      <Button size="sm" icon="playlist_add" variant="secondary" onClick={() => setShowBulkImportAutoClaw(true)}>
+                        {translate("Import Files")}
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       icon="add"
@@ -1731,6 +1738,18 @@ export default function ProviderDetailPage() {
                       className="w-full sm:w-auto"
                     >
                       {translate("Bulk Add")}
+                    </Button>
+                  )}
+                  {providerId === "autoclaw" && (
+                    <Button
+                      size="sm"
+                      icon="playlist_add"
+                      variant="secondary"
+                      onClick={() => setShowBulkImportAutoClaw(true)}
+                      title={translate("Import AutoClaw accounts from Agent2API export files")}
+                      className="w-full sm:w-auto"
+                    >
+                      {translate("Import Files")}
                     </Button>
                   )}
                   {hasDualAuthModes ? (
@@ -1965,6 +1984,14 @@ export default function ProviderDetailPage() {
         <BulkImportGrokCliModal
           isOpen={showBulkImportGrokCli}
           onClose={() => setShowBulkImportGrokCli(false)}
+          onSuccess={fetchConnections}
+        />
+      )}
+
+      {providerId === "autoclaw" && (
+        <BulkImportAutoClawModal
+          isOpen={showBulkImportAutoClaw}
+          onClose={() => setShowBulkImportAutoClaw(false)}
           onSuccess={fetchConnections}
         />
       )}
