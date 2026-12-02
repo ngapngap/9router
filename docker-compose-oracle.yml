@@ -1,0 +1,17 @@
+services:
+  9router:
+    image: 9router:cluster
+    container_name: 9router
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:20128:20128"
+    volumes:
+      - /home/ubuntu/9router/data:/app/data
+    environment:
+      DATA_DIR: /app/data
+      TZ: Asia/Ho_Chi_Minh
+      PORT: "20128"
+      HOSTNAME: "0.0.0.0"
+      NODE_ENV: production
+      INITIAL_PASSWORD: "namdm"
+      CLUSTER_WORKERS: "3"

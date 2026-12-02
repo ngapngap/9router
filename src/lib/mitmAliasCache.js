@@ -15,7 +15,8 @@ const CACHE_FILE = path.join(DATA_DIR, "mitm", "aliases.json");
 function writeAtomic(data) {
   const dir = path.dirname(CACHE_FILE);
   fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${CACHE_FILE}.tmp`;
+  // PID-unique tmp: cluster workers share DATA_DIR and would race the rename.
+  const tmp = `${CACHE_FILE}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
   fs.renameSync(tmp, CACHE_FILE);
 }

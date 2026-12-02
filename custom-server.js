@@ -3,6 +3,52 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const { pathToFileURL } = require("url");
+const cluster = require("cluster");
+
+// ─── Multi-core scaling (Node cluster) ─────────────────────────────────────
+// The master binds port 20128 and spreads connections across N workers.
+// Background jobs (token refresh, points recheck) must run only in worker 0:
+// their env gates are read when each scheduler starts (inside server.js), so
+// they are set here, before that require executes. Respawned workers reuse the
+// dead worker's index, so the worker-0 slot always runs the schedulers.
+const CLUSTER_WORKERS = Number(process.env.CLUSTER_WORKERS || 1);
+if (cluster.isPrimary && CLUSTER_WORKERS > 1) {
+  const workerIndexes = new Map(); // cluster worker.id → WORKER_INDEX
+  let nextIndex = 0;
+  let shuttingDown = false;
+  const forkIndexed = () => {
+    const index = String(nextIndex++);
+    const w = cluster.fork({ WORKER_INDEX: index });
+    workerIndexes.set(w.id, index);
+    return w;
+  };
+  for (let i = 0; i < CLUSTER_WORKERS; i++) forkIndexed();
+  cluster.on("exit", (worker) => {
+    const index = workerIndexes.get(worker.id);
+    workerIndexes.delete(worker.id);
+    if (shuttingDown) {
+      if (workerIndexes.size === 0) process.exit(0);
+      return;
+    }
+    console.error(`[cluster] worker index ${index} exited — respawning`);
+    forkIndexed();
+  });
+  // Docker stop sends SIGTERM to the master only; Node does not forward it,
+  // so without this workers would be SIGKILLed with requests in flight.
+  const forwardSignal = (sig) => {
+    shuttingDown = true;
+    for (const w of Object.values(cluster.workers)) {
+      try { w.process.kill(sig); } catch { /* worker already gone */ }
+    }
+  };
+  process.on("SIGTERM", () => forwardSignal("SIGTERM"));
+  process.on("SIGINT", () => forwardSignal("SIGINT"));
+  return; // primary stops here — no Next, no PEER_TOKEN
+}
+if (!cluster.isPrimary && CLUSTER_WORKERS > 1 && process.env.WORKER_INDEX !== "0") {
+  process.env.DISABLE_BACKGROUND_TOKEN_REFRESH = "1";
+  process.env.DISABLE_POINTS_RECHECK = "1";
+}
 
 const origCreate = http.createServer.bind(http);
 

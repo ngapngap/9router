@@ -44,7 +44,26 @@ export function createBetterSqliteAdapter(filePath) {
     get(sql, params = []) { return prepare(sql).get(...params); },
     all(sql, params = []) { return prepare(sql).all(...params); },
     exec(sql) { return db.exec(sql); },
-    transaction(fn) { return db.transaction(fn)(); },
+    // BEGIN IMMEDIATE, not better-sqlite3's default deferred BEGIN: with multiple
+    // cluster workers sharing one WAL database, a deferred transaction that reads
+    // first and writes later acquires its write lock past busy_timeout and throws
+    // SQLITE_BUSY (seen live 2026-12-02: usage INSERT in request path). IMMEDIATE
+    // grabs the write lock inside the busy_timeout window. The retry covers BUSY
+    // thrown outside transactions (checkpoint contention, schema-version reads).
+    transaction(fn) {
+      const runOnce = () => db.transaction(fn).immediate();
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return runOnce();
+        } catch (e) {
+          if (e && e.code === "SQLITE_BUSY" && attempt < 3) {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+            continue;
+          }
+          throw e;
+        }
+      }
+    },
     checkpoint() { try { db.pragma("wal_checkpoint(TRUNCATE)"); } catch {} },
     close() {
       clearInterval(checkpointTimer);

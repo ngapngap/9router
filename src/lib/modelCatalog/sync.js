@@ -54,8 +54,10 @@ function baseId(modelId) {
 
 function writeAtomic(file, contents) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(`${file}.tmp`, contents, "utf8");
-  fs.renameSync(`${file}.tmp`, file);
+  // PID-unique tmp: with cluster workers sharing DATA_DIR, two workers writing
+  // the same `${file}.tmp` race the rename and ENOENT the loser (seen live).
+  fs.writeFileSync(`${file}.tmp.${process.pid}`, contents, "utf8");
+  fs.renameSync(`${file}.tmp.${process.pid}`, file);
 }
 
 // Trimmed copy of the upstream catalog, kept for the add-models skill: same
