@@ -63,10 +63,24 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+it("registers exactly seventeen static providers and only Codex chat models", () => {
+  expect(REGISTRY.map(({ id }) => id).sort()).toEqual([
+    "autoclaw", "cerebras", "codex", "fireworks", "glm", "glm-cn", "kilocode", "kimi",
+    "kiro", "nvidia", "ollama", "opencode", "opencode-go", "opencode-zen", "openrouter",
+    "workbuddy", "workbuddy-ai",
+  ]);
+  const codex = REGISTRY.find(({ id }) => id === "codex");
+  expect(codex.alias).toBe("cx");
+  expect(codex.serviceKinds).toEqual(["llm"]);
+  expect(codex).not.toHaveProperty("sttConfig");
+  expect(codex.display).not.toHaveProperty("kindNotice");
+  expect(codex.models.every(({ kind }) => !kind || kind === "llm")).toBe(true);
+});
+
 describe("provider creation uses own retained registry membership", () => {
   it.each([
     "__proto__", "constructor", "toString", "hasOwnProperty", "valueOf",
-    "unknown-slim-provider", "codex", "gemini", "xai", "xiaomi-tokenplan",
+    "unknown-slim-provider", "gemini", "xai", "xiaomi-tokenplan",
   ])("rejects %s before a repository write", async (provider) => {
     const response = await POST(request({ provider, name: "Must not persist", apiKey: "fake-key" }));
     expect(response.status).toBe(400);
@@ -92,7 +106,7 @@ describe("provider creation uses own retained registry membership", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each(["autoclaw", "workbuddy", "workbuddy-ai", "kiro", "kilocode"])("does not turn OAuth-only provider %s into an API-key connection", async (provider) => {
+  it.each(["autoclaw", "workbuddy", "workbuddy-ai", "kiro", "kilocode", "codex"])("does not turn OAuth-only provider %s into an API-key connection", async (provider) => {
     expect((await POST(request({ provider, name: "Wrong flow", apiKey: "fake-key" }))).status).toBe(400);
     expect(mocks.create).not.toHaveBeenCalled();
   });
