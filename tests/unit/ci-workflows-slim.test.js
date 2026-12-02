@@ -1,0 +1,51 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+const workflowsDir = path.join(repoRoot, ".github", "workflows");
+
+function readWorkflow(name) {
+  return readFileSync(path.join(workflowsDir, name), "utf8");
+}
+
+function stripComments(yaml) {
+  return yaml
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*#/.test(line))
+    .join("\n");
+}
+
+function listWorkflowFiles() {
+  return readdirSync(workflowsDir)
+    .filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"))
+    .sort();
+}
+
+describe("#37 docker-publish.yml GHCR-only policy", () => {
+  it("exists and removes all decolua/9router references", () => {
+    const publishPath = path.join(workflowsDir, "docker-publish.yml");
+    expect(existsSync(publishPath)).toBe(true);
+    const content = readWorkflow("docker-publish.yml");
+    expect(content).not.toContain("decolua/9router");
+    expect(content).not.toContain("decolua/");
+  });
+
+  it("sets DOCKERHUB_IMAGE to ghcr.io/ngapngap/9router and disables Docker Hub publish", () => {
+    const active = stripComments(readWorkflow("docker-publish.yml"));
+    expect(active).toMatch(/^\s*DOCKERHUB_IMAGE:\s*ghcr\.io\/ngapngap\/9router\s*$/m);
+    expect(active).toContain("const publishDockerHub = false;");
+    expect(active).not.toMatch(/publishDockerHub\s*=\s*process\.env\.REPOSITORY\s*===/);
+  });
+
+  it("triggers only on version tags or manual dispatch and gates :latest promotion", () => {
+    const active = stripComments(readWorkflow("docker-publish.yml"));
+    const onSection = active.match(/^on:\r?\n([\s\S]*?)(?=^\S)/m)?.[1] ?? "";
+    expect(onSection).toContain("tags:");
+    expect(onSection).toContain('"v*"');
+    expect(onSection).toContain("workflow_dispatch:");
+    expect(onSection).not.toContain("branches:");
+    expect(active).toMatch(/name:\s*Promote verified version to latest[\s\S]*?if:\s*needs\.prepare\.outputs\.promote_latest == 'true'/);
+  });
+});
