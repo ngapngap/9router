@@ -1,3 +1,4 @@
+import { getShutdownHooks } from "../shutdownHooks.js";
 import { ensureDirs, DATA_FILE } from "./paths.js";
 import { stripNullBytes } from "./helpers/nullBytes.js";
 
@@ -97,7 +98,10 @@ async function initAdapter() {
 
 export async function getAdapter() {
   if (state.instance) return state.instance;
-  if (!state.initPromise) state.initPromise = initAdapter().then((a) => { state.instance = a; return a; });
+  if (!state.initPromise) {
+    state.initPromise = initAdapter().then((a) => { state.instance = a; return a; });
+    getShutdownHooks().close.add(async () => (await state.initPromise).close());
+  }
   return state.initPromise;
 }
 

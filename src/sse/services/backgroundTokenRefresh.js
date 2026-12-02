@@ -15,6 +15,8 @@ let started = false;
 let intervalHandle = null;
 let initialTimeoutHandle = null;
 let tickRunning = false;
+let activeScheduledTick;
+let schedulerGeneration = 0;
 
 function isTruthyEnv(value) {
   if (value == null || value === "") return false;
@@ -104,6 +106,7 @@ export async function runBackgroundTokenRefreshTick(deps = {}) {
     const baseNormalDelay = Number(process.env.BG_REFRESH_DELAY_MS) || 1_500;
 
     for (let i = 0; i < due.length; i++) {
+      if (deps.shouldStop?.()) break;
       const conn = due[i];
       try {
         await refresh(conn);
@@ -151,11 +154,13 @@ export function startBackgroundTokenRefresh({ intervalMs } = {}) {
   started = true;
   const period = Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : DEFAULT_INTERVAL_MS;
 
+  const generation = ++schedulerGeneration;
   const safeTick = () => {
-    runBackgroundTokenRefreshTick().catch((err) => {
+    if (activeScheduledTick || generation !== schedulerGeneration) return;
+    activeScheduledTick = runBackgroundTokenRefreshTick({ shouldStop: () => generation !== schedulerGeneration }).catch((err) => {
       log.warn("BG_TOKEN_REFRESH", "Unhandled tick rejection (swallowed)", {
         error: err?.message ?? String(err),
-      });
+      }).finally(() => { activeScheduledTick = null; });
     });
   };
 
@@ -170,6 +175,7 @@ export function startBackgroundTokenRefresh({ intervalMs } = {}) {
 }
 
 export function stopBackgroundTokenRefresh() {
+  schedulerGeneration++;
   if (initialTimeoutHandle) {
     clearTimeout(initialTimeoutHandle);
     initialTimeoutHandle = null;
@@ -181,4 +187,5 @@ export function stopBackgroundTokenRefresh() {
   if (started) {
     started = false;
   }
+  return activeScheduledTick;
 }

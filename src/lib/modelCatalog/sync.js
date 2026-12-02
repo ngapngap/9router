@@ -253,9 +253,14 @@ export function startModelCatalogSync() {
   const schedule = (delay) => {
     timer = setTimeout(async () => {
       const result = await syncModelCatalog();
-      schedule(result ? SYNC_INTERVAL_MS : RETRY_DELAY_MS);
+      if (timer) schedule(result ? SYNC_INTERVAL_MS : RETRY_DELAY_MS);
     }, delay);
     timer.unref?.();
   };
   schedule(STARTUP_DELAY_MS);
+}
+
+export function stopModelCatalogSync() {
+  clearTimeout(timer);
+  timer = null;
 }

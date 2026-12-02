@@ -2,7 +2,6 @@ const http = require("http");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
-const { pathToFileURL } = require("url");
 
 const origCreate = http.createServer.bind(http);
 
@@ -13,37 +12,78 @@ const origCreate = http.createServer.bind(http);
 const PEER_TOKEN = crypto.randomBytes(24).toString("hex");
 process.env.NINEROUTER_PEER_TOKEN = PEER_TOKEN;
 
-let backgroundRefreshStarted = false;
+const MAX_H2C_BODY_BYTES = 128 * 1024 * 1024;
+const H2C_BODY_TIMEOUT_MS = 15_000;
+const SHUTDOWN_DRAIN_MS = 20_000;
+const SHUTDOWN_TIMEOUT_MS = 25_000;
+const lifecycle = globalThis[Symbol.for("9router.shutdownHooks")] ??= {
+  stopping: false, stop: new Set(), flush: new Set(), close: new Set(),
+};
+const servers = new Set();
+const sockets = new Set();
+const pendingRequests = new Set();
+let shutdownPromise;
 
-function startBackgroundTokenRefreshFromCustomServer() {
-  if (backgroundRefreshStarted) return;
-  backgroundRefreshStarted = true;
-  // Prefer source path (repo / standalone that still has src). Fail-open if missing
-  // — initializeApp also starts the same scheduler when the Next app boots.
-  const modPath = path.join(__dirname, "src", "sse", "services", "backgroundTokenRefresh.js");
-  import(pathToFileURL(modPath).href)
-    .then((m) => {
-      try {
-        m.startBackgroundTokenRefresh();
-      } catch (e) {
-        console.error("[BackgroundTokenRefresh] start failed:", e && e.message ? e.message : e);
-      }
-      const stop = () => {
-        try {
-          m.stopBackgroundTokenRefresh();
-        } catch {
-          /* ignore */
+function trackRequest(result) {
+  if (typeof result?.then !== "function") return result;
+  pendingRequests.add(result);
+  const done = () => pendingRequests.delete(result);
+  result.then(done, done);
+  return result;
+}
+
+function installSignalHandlers({ drainMs = SHUTDOWN_DRAIN_MS, timeoutMs = SHUTDOWN_TIMEOUT_MS } = {}) {
+  const shutdown = () => {
+    if (shutdownPromise) return shutdownPromise;
+    lifecycle.stopping = true;
+    shutdownPromise = (async () => {
+      const hardDeadline = setTimeout(() => {
+        console.error("[Shutdown] Deadline exceeded");
+        process.exit(1);
+      }, timeoutMs);
+      let failed = false;
+      const runPhase = async (hooks, phase) => {
+        const results = await Promise.allSettled([...hooks].map(async (hook) => hook()));
+        for (const result of results) {
+          if (result.status === "rejected") {
+            failed = true;
+            console.error(`[Shutdown] ${phase} failed:`, result.reason);
+          }
         }
       };
-      process.once("SIGINT", stop);
-      process.once("SIGTERM", stop);
-    })
-    .catch((e) => {
-      // Expected in published CLI standalone (src/ not on disk). App bootstrap covers it.
-      if (process.env.DEBUG_BACKGROUND_TOKEN_REFRESH) {
-        console.error("[BackgroundTokenRefresh] import failed:", e && e.message ? e.message : e);
-      }
+      const stopping = runPhase(lifecycle.stop, "stop");
+      let drainDeadline;
+      const cutOff = new Promise((resolve) => {
+        drainDeadline = setTimeout(() => {
+          failed = true;
+          console.error("[Shutdown] Drain deadline exceeded; closing remaining connections");
+          for (const socket of sockets) socket.destroy();
+          resolve();
+        }, drainMs);
+      });
+      const drained = (async () => {
+        await Promise.all([...servers].map((server) => new Promise((resolve) => server.close(resolve))));
+        // HTTP/1 close does not wait for upgraded sockets, including our h2c replay.
+        await Promise.all([...sockets].map((socket) => new Promise((resolve) => socket.once("close", resolve))));
+        await Promise.allSettled([...pendingRequests]);
+      })();
+      await Promise.race([drained, cutOff]);
+      clearTimeout(drainDeadline);
+      await stopping;
+      await runPhase(lifecycle.flush, "flush");
+      await runPhase(lifecycle.close, "close");
+      clearTimeout(hardDeadline);
+      process.exit(failed ? 1 : 0);
+    })().catch((error) => {
+      console.error("[Shutdown] Unexpected failure:", error);
+      process.exit(1);
     });
+    return shutdownPromise;
+  };
+  // Keep both handlers installed: a second signal must not bypass the drain.
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  lifecycle.shutdown = shutdown;
 }
 
 // Wrap Next standalone HTTP server: derive client IP from the TCP socket
@@ -54,6 +94,11 @@ http.createServer = (...args) => {
   const rest = args.filter((a) => typeof a !== "function");
   if (!handler) return origCreate(...args);
   const wrapped = (req, res) => {
+    if (lifecycle.stopping) {
+      res.writeHead(503, { Connection: "close" });
+      res.end();
+      return;
+    }
     const socketIp = req.socket && req.socket.remoteAddress ? req.socket.remoteAddress : "";
     const xff = req.headers["x-forwarded-for"];
     const xRealIp = req.headers["x-real-ip"];
@@ -70,11 +115,14 @@ http.createServer = (...args) => {
     req.headers["x-9r-real-ip"] = ip;
     req.headers["x-9r-peer-token"] = PEER_TOKEN;
     if (viaProxy) req.headers["x-9r-via-proxy"] = "1";
-    return handler(req, res);
+    return trackRequest(handler(req, res));
   };
   const server = origCreate(...rest, wrapped);
-  server.once("listening", () => {
-    startBackgroundTokenRefreshFromCustomServer();
+  server.on("listening", () => servers.add(server));
+  server.on("close", () => servers.delete(server));
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
   });
   const origEmit = server.emit;
   // JBR 25 sends h2c upgrades that the HTTP/1.1 server would otherwise close.
@@ -84,18 +132,25 @@ http.createServer = (...args) => {
       return origEmit.call(this, event, ...eventArgs);
     }
 
-    const contentLength = Number(req.headers["content-length"] || 0);
-    if (!Number.isSafeInteger(contentLength) || contentLength < 0) {
+    const lengthHeader = req.headers["content-length"];
+    const contentLength = lengthHeader === undefined ? 0 : Number(lengthHeader);
+    if (lifecycle.stopping || req.headers["transfer-encoding"] !== undefined
+      || (lengthHeader !== undefined && (typeof lengthHeader !== "string" || !/^\d+$/.test(lengthHeader)))
+      || !Number.isSafeInteger(contentLength) || contentLength > MAX_H2C_BODY_BYTES) {
       socket.destroy();
       return true;
     }
-    const chunks = [head];
-    let received = head.length;
+    const first = head.subarray(0, contentLength);
+    const chunks = first.length ? [first] : [];
+    let received = first.length;
+    delete req.headers.upgrade;
+    delete req.headers["http2-settings"];
+    req.headers.connection = "close";
     const serve = () => {
       // Replay the upgraded request through the existing HTTP/1.1 handler.
       const replay = new http.IncomingMessage(socket);
       Object.assign(replay, { method: req.method, url: req.url, headers: req.headers, complete: true });
-      if (received) replay.push(Buffer.concat(chunks, received).subarray(0, contentLength));
+      if (received) replay.push(Buffer.concat(chunks, contentLength));
       replay.push(null);
       const res = new http.ServerResponse(replay);
       res.shouldKeepAlive = false;
@@ -108,24 +163,40 @@ http.createServer = (...args) => {
     };
     if (received >= contentLength) serve();
     else {
-      socket.on("data", function readBody(chunk) {
-        chunks.push(chunk);
-        received += chunk.length;
-        if (received < contentLength) return;
+      // Absolute body deadline, not an idle socket timeout that bytes can reset.
+      const timer = setTimeout(() => {
+        cleanup();
+        socket.destroy();
+      }, H2C_BODY_TIMEOUT_MS);
+      timer.unref?.();
+      function cleanup() {
+        clearTimeout(timer);
         socket.off("data", readBody);
+        socket.off("close", cleanup);
+      }
+      function readBody(chunk) {
+        const body = chunk.subarray(0, contentLength - received);
+        if (body.length) chunks.push(body);
+        received += body.length;
+        if (received < contentLength) return;
+        cleanup();
         serve();
-      });
+      }
+      socket.on("data", readBody);
+      socket.once("close", cleanup);
       socket.resume();
     }
-    delete req.headers.upgrade;
-    delete req.headers["http2-settings"];
-    req.headers.connection = "close";
     return true;
   };
   return server;
 };
 
+module.exports = { installSignalHandlers };
+
 if (require.main === module) {
+  // Next must not race our application-level drain and DB shutdown.
+  process.env.NEXT_MANUAL_SIG_HANDLE = "1";
+  installSignalHandlers();
   const standalone = path.join(__dirname, "server.js");
   if (fs.existsSync(standalone)) {
     require(standalone);

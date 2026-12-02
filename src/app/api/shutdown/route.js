@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getShutdownHooks } from "@/lib/shutdownHooks.js";
 import { headers } from "next/headers";
 
 export async function POST() {
@@ -7,7 +8,7 @@ export async function POST() {
   }
 
   const secret = process.env.SHUTDOWN_SECRET;
-  const authorization = headers().get("authorization");
+  const authorization = (await headers()).get("authorization");
 
   if (!secret || authorization !== `Bearer ${secret}`) {
     return NextResponse.json({ success: false, message: "Unauthorized" }, { status: 401 });
@@ -16,7 +17,9 @@ export async function POST() {
   const response = NextResponse.json({ success: true, message: "Shutting down..." });
 
   setTimeout(() => {
-    process.exit(0);
+    const { shutdown } = getShutdownHooks();
+    if (shutdown) void shutdown();
+    else process.exit(0);
   }, 500);
 
   return response;
