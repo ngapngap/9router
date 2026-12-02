@@ -43,5 +43,7 @@ it.each(["HTTP", "SSE"])("keeps compact and session local across a concurrent %s
   expect(body(0)).toEqual(body(2));
   expect(body(0)).toHaveProperty("prompt_cache_key", "client-a");
   expect(body(0)).not.toHaveProperty("_compact");
+  expect(body(0)).not.toHaveProperty("stream");
+  expect(body(1)).toHaveProperty("stream", true);
   expect(input.body).toEqual({ input: "prompt", _compact: true });
 });

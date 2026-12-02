@@ -57,14 +57,13 @@ function convertSystemToDeveloperRole(body) {
 }
 
 // Strip server-generated item IDs (rs_/fc_/resp_/msg_) from input — avoids 404 with store=false
-function stripStoredItemReferences(body, preserveLitePrefix = false) {
+function stripStoredItemReferences(body) {
   if (!Array.isArray(body.input)) return;
   body.input = body.input.filter((item) => {
     if (typeof item === "string" && SERVER_ID_PATTERN.test(item)) return false;
     if (item && typeof item === "object" && !Array.isArray(item)) {
       if (item.type === "item_reference") return false;
-      if (typeof item.id === "string" && SERVER_ID_PATTERN.test(item.id)
-        && !(preserveLitePrefix && item.role === "developer" && item.id.startsWith("msg_"))) delete item.id;
+      if (typeof item.id === "string" && SERVER_ID_PATTERN.test(item.id)) delete item.id;
     }
     return true;
   });
@@ -369,33 +368,21 @@ export class CodexExecutor extends BaseExecutor {
     const normalized = normalizeResponsesInput(body.input);
     if (normalized) body.input = normalized;
     const upstreamModel = getModelUpstreamId("cx", body.model || model);
-    // Register hosted search before choosing transport; Lite cannot execute it.
-    const autoWebSearch = body._autoCodexWebSearch === true;
-    delete body._autoCodexWebSearch;
-    if (autoWebSearch && !body.tools?.some?.(tool => tool?.type === "web_search")) {
-      body.tools = [...(Array.isArray(body.tools) ? body.tools : []), { type: "web_search" }];
-    }
-    // Hosted search cannot run from a Lite input prefix. When switching to
-    // regular Responses, move all prefixed tools without duplicating definitions.
-    let convertedLitePrefix = false;
-    if (isCodexResponsesLiteModel(upstreamModel) && Array.isArray(body.input)
-      && (body.tools?.some?.(tool => tool?.type === "web_search")
-        || body.input.some(item => item?.type === "additional_tools" && item.tools?.some?.(tool => tool?.type === "web_search")))) {
+    // Convert inbound Lite tool declarations into regular Responses tools.
+    if (Array.isArray(body.input) && body.input.some(item => item?.type === "additional_tools")) {
       const tools = Array.isArray(body.tools) ? [...body.tools] : [];
-      const seen = new Set(tools.map(tool => `${tool?.type}:${tool?.name || tool?.function?.name || ""}`));
+      const key = tool => `${tool?.type}:${tool?.name || tool?.function?.name || ""}`;
+      const seen = new Set(tools.map(key));
       for (const item of body.input) {
         if (item?.type !== "additional_tools" || !Array.isArray(item.tools)) continue;
         for (const tool of item.tools) {
-          const name = `${tool?.type}:${tool?.name || tool?.function?.name || ""}`;
-          if (!seen.has(name)) { tools.push(tool); seen.add(name); }
+          const id = key(tool);
+          if (!seen.has(id)) { tools.push(tool); seen.add(id); }
         }
       }
       body.tools = tools;
-      convertedLitePrefix = body.input.some(item => item?.type === "additional_tools");
       body.input = body.input.filter(item => item?.type !== "additional_tools");
     }
-    const responsesLite = isCodexResponsesLiteModel(upstreamModel)
-      && !body.tools?.some?.(tool => tool?.type === "web_search");
 
     // Ensure input is present and non-empty (Codex API rejects empty input)
     if (!body.input || (Array.isArray(body.input) && body.input.length === 0)) {
@@ -405,15 +392,16 @@ export class CodexExecutor extends BaseExecutor {
     // Keep system prompts in body.input as role=developer so they stay in the cacheable prefix
     convertSystemToDeveloperRole(body);
     // Strip server-generated item IDs (rs_/fc_/resp_/msg_) — Codex /responses can't resolve when store=false
-    stripStoredItemReferences(body, responsesLite);
+    stripStoredItemReferences(body);
     // Flatten function tools + drop unsupported types
     normalizeCodexTools(body);
 
     // Ensure streaming is enabled (Codex API requires it)
-    body.stream = true;
+    if (requestContext?.compact) delete body.stream;
+    else body.stream = true;
 
     // If no instructions provided, inject default Codex instructions
-    if (!responsesLite && !convertedLitePrefix && (typeof body.instructions !== "string" || !body.instructions.trim())) {
+    if (typeof body.instructions !== "string" || !body.instructions.trim()) {
       body.instructions = CODEX_DEFAULT_INSTRUCTIONS;
     }
 
@@ -422,28 +410,6 @@ export class CodexExecutor extends BaseExecutor {
 
     // Map virtual Codex review models to the upstream Codex model before suffix parsing.
     body.model = upstreamModel;
-
-    if (responsesLite) {
-      // Codex 0.155 carries tools and instructions as input prefix items.
-      const input = Array.isArray(body.input) ? body.input : [body.input];
-      const hasLitePrefix = input.some((item) => item?.type === "additional_tools");
-      if (!hasLitePrefix) {
-        const instructions = typeof body.instructions === "string" && body.instructions.trim()
-          ? body.instructions : CODEX_DEFAULT_INSTRUCTIONS;
-        const prefix = [{ type: "additional_tools", role: "developer", tools: Array.isArray(body.tools) ? body.tools : [] }];
-        if (instructions) {
-          prefix.push({ type: "message", role: "developer", content: [{ type: "input_text", text: instructions }] });
-        }
-        input.unshift(...prefix);
-      }
-      body.input = input;
-      body.instructions = "";
-      body.tools = null;
-      body.tool_choice ||= "auto";
-      body.parallel_tool_calls = false;
-    } else {
-      delete body.parallel_tool_calls;
-    }
 
     // Extract thinking level from model name suffix
     // e.g., gpt-5.3-codex-high → high, gpt-5.3-codex → medium (default)
@@ -458,15 +424,10 @@ export class CodexExecutor extends BaseExecutor {
       }
     }
 
-    // Priority: explicit reasoning.effort > reasoning_effort param > model suffix > default (medium)
-    if (!body.reasoning) {
-      const effort = normalizeReasoningEffort(body.model, body.reasoning_effort || modelEffort || (responsesLite ? 'medium' : 'low'));
-      body.reasoning = responsesLite ? { effort } : { effort, summary: "auto" };
-    } else {
-      body.reasoning.effort = normalizeReasoningEffort(body.model, body.reasoning.effort);
-      if (!responsesLite && !body.reasoning.summary) body.reasoning.summary = "auto";
-    }
-    if (responsesLite) body.reasoning.context = "all_turns";
+    // Priority: explicit effort, legacy effort parameter, model suffix, default.
+    const reasoning = body.reasoning && typeof body.reasoning === "object" && !Array.isArray(body.reasoning) ? body.reasoning : {};
+    const effort = normalizeReasoningEffort(body.model, reasoning.effort || body.reasoning_effort || modelEffort || "low");
+    body.reasoning = { effort, summary: reasoning.summary || "auto" };
     delete body.reasoning_effort;
 
     // Include reasoning encrypted content (required by Codex backend for reasoning models)

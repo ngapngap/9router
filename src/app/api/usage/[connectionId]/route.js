@@ -171,6 +171,7 @@ export async function GET(request, { params }) {
       connectionProxyUrl: proxyConfig.connectionProxyUrl || "",
       connectionNoProxy: proxyConfig.connectionNoProxy || "",
       vercelRelayUrl: proxyConfig.vercelRelayUrl || "",
+      ...(isCodex ? { proxyPoolId: proxyConfig.proxyPoolId } : {}),
       strictProxy: isCodex && proxyConfig.strictProxy === true,
     };
 
