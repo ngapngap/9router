@@ -76,3 +76,19 @@ The [trusted-peer production wrapper](<../custom-server.js>), [dashboard guard](
 3. **Real-data cleanup: not applied in this closeout.** The opt-in script now preserves the explicitly used `tokenrouter` node and has temporary-DB regression coverage; backups and a separate authorized operation are required for user data.
 
 All source commits belong on `slim`, never `main`/`master`. No push or deployment was performed during this validation closeout.
+
+
+## GĐ0a gate #69 — FAIL (2026-12-02)
+
+Source candidate `f7bddc8682d05b055b0989bc150e81a7f1d360d0` contains exactly one commit for each issue #37–#68. Comparison baseline: `16146cb35431dea938fc5e24859f56ae2f6b5b31`. This gate ran in an isolated Windows worktree with mock loopback upstreams and temporary SQLite data; no production credentials, push, publish, or deployment. Do not promote or start GĐ1 on this evidence.
+
+| Check | Evidence |
+|---|---|
+| Membership and focused regressions | Exact **17 static providers / 9 specialized executors**. Candidate focused Codex, proxy, AutoClaw replay and attempt refresh, raw DB/cost vs wire usage, and pending/batch cases passed. Separate `node --test` for `pricing-repo-cache`, `better-sqlite-lifecycle`, `node-sqlite-lifecycle`, and `custom-server-h2c`: **6/6**. |
+| Full tracked unit suite | Vitest `run unit --maxWorkers=1 --testTimeout=60000`: baseline **2,697 passed / 15 failed / 24 skipped / 1 todo** (283 files); candidate **2,809 / 16 / 24 / 1** (304 files). New failure: `force-stream-config.test.js` expects the former four forced-stream providers; regular Codex is the fifth, while compact still returns JSON. No newly skipped or missing cases. Baseline Windows teardown/path and historical test failures are not counted as new passes. |
+| Standalone build | `npm run build`: **PASS**, Node 24.12.0 / Next 16.4.6 webpack, **96 pages**, with isolated home/data. No `SQLITE_BUSY` observed in the recorded test/build/smoke logs. |
+| Equal-token mock smoke | **FAIL:** candidate made 14 successful upstream completions but persisted **10/14** usage rows. Baseline persisted 14/14 once and **13/14** on repeat. Legacy timestamp/provider/model/account/key/token-count dedup conflates distinct attempts completed in the same millisecond. A deterministic SQLite diagnostic with two distinct attempts plus a replay confirms only one row survives. |
+| Distinct-token control and source switchback | Diagnostic control only: **14/14** history rows; mock health/auth/models/JSON/SSE, PKCE S256, strict relay refresh and rotation passed. Graceful shutdown persisted **16/16** after the final request (fixture emits the SIGTERM event inside the owned Windows process). Baseline standalone source switchback succeeded in one isolated run; this does not replace the failing equal-token smoke. |
+| Container A/B and digest rollback | **NOT RUN:** no installed container runtime was found in the available Windows or WSL environment. The planned temporary `20129:20128` mapping and immutable digest/config rollback still need a sanctioned container host. |
+
+Before re-running #69, preserve the exact forced-stream assertion while updating it for regular Codex, fix usage dedup so distinct attempts with identical usage are both recorded and a replay counts only once, then repeat equal-token smoke and the independent suite/build. The raw Node adapter remains off. Source switchback is not an image rollback.
