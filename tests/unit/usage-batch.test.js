@@ -18,7 +18,10 @@ let db, adapter;
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   db = new DatabaseSync(":memory:");
-  for (const name of ["usageHistory", "usageDaily", "_meta"]) db.exec(buildCreateTableSql(name, TABLES[name]));
+  for (const name of ["usageHistory", "usageDaily", "_meta"]) {
+    db.exec(buildCreateTableSql(name, TABLES[name]));
+    for (const index of TABLES[name].indexes || []) db.exec(index);
+  }
   adapter = {
     get: (sql, params = []) => db.prepare(sql).get(...params),
     run: (sql, params = []) => db.prepare(sql).run(...params),
@@ -53,9 +56,9 @@ describe("date-batched usage commits", () => {
     const update = vi.fn(() => expect(lifetime()).toBe(3));
     statsEmitter.on("update", update);
     const writes = [
-      saveRequestUsage(entry("a", dates[0])),
+      saveRequestUsage(entry("a", dates[0], { attemptId: "attempt-a" })),
       saveRequestUsage(entry("other-date", dates[1])),
-      saveRequestUsage(entry("a", dates[0], { endpoint: "/mock" })),
+      saveRequestUsage(entry("a", dates[0], { attemptId: "attempt-a", endpoint: "/mock" })),
       saveRequestUsage(entry("b", dates[0])),
     ];
     expect(rows()).toEqual([]);
@@ -70,6 +73,38 @@ describe("date-batched usage commits", () => {
     expect(update).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(250);
     expect(update).toHaveBeenCalledOnce();
+  });
+
+  it("preserves same-millisecond equal-token attempts and suppresses a replay after a separate flush", async () => {
+    const attempt = entry("same-model", dates[0], { attemptId: "attempt-one", endpoint: "/one" });
+    const writes = [saveRequestUsage(attempt), saveRequestUsage({ ...attempt, attemptId: "attempt-two" })];
+    await flushUsageQueue();
+    await Promise.all(writes);
+    await vi.advanceTimersByTimeAsync(250);
+
+    const update = vi.fn();
+    statsEmitter.on("update", update);
+    const replay = saveRequestUsage({ ...attempt, timestamp: dates[1], endpoint: "/replay" });
+    await flushUsageQueue();
+    await replay;
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(db.prepare("SELECT attemptId, timestamp, endpoint FROM usageHistory ORDER BY id").all()).toEqual([
+      { attemptId: "attempt-one", timestamp: dates[0], endpoint: "/one" },
+      { attemptId: "attempt-two", timestamp: dates[0], endpoint: "/one" },
+    ]);
+    expect(daily().map(({ requests, promptTokens, completionTokens }) => [requests, promptTokens, completionTokens])).toEqual([[2, 20, 4]]);
+    expect(lifetime()).toBe(2);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("accepts identical unkeyed writes independently rather than guessing their identity", async () => {
+    const writes = [saveRequestUsage(entry("legacy", dates[0])), saveRequestUsage(entry("legacy", dates[0]))];
+    await flushUsageQueue();
+    await Promise.all(writes);
+    expect(db.prepare("SELECT attemptId FROM usageHistory ORDER BY id").all()).toEqual([{ attemptId: null }, { attemptId: null }]);
+    expect(daily()[0].requests).toBe(2);
+    expect(lifetime()).toBe(2);
   });
 
   it("rolls back the whole date group on a daily write failure and never announces it", async () => {
