@@ -305,9 +305,9 @@ describe("DB SQLite layer — public API parity", () => {
   });
 
   it("usage: pending tracking in-memory", () => {
-    sqliteDb.trackPendingRequest("gpt-4", "openai", "c1", true);
+    sqliteDb.trackPendingRequest("mock-attempt", "gpt-4", "openai", "c1", true);
     expect(global._pendingRequests.byModel["gpt-4 (openai)"]).toBe(1);
-    sqliteDb.trackPendingRequest("gpt-4", "openai", "c1", false);
+    sqliteDb.trackPendingRequest("mock-attempt", "gpt-4", "openai", "c1", false);
     expect(global._pendingRequests.byModel["gpt-4 (openai)"]).toBeUndefined();
   });
 

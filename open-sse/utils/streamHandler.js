@@ -10,12 +10,13 @@ function getTimeString() {
 /**
  * Create stream controller with abort and disconnect detection
  * @param {object} options
+ * @param {function} options.onComplete - Callback on normal completion
  * @param {function} options.onDisconnect - Callback when client disconnects
  * @param {object} options.log - Logger instance
  * @param {string} options.provider - Provider name
  * @param {string} options.model - Model name
  */
-export function createStreamController({ onDisconnect, onError, log, provider, model, reqTag = "" } = {}) {
+export function createStreamController({ onDisconnect, onComplete, onError, log, provider, model, reqTag = "" } = {}) {
   const abortController = new AbortController();
   const startTime = Date.now();
   let disconnected = false;
@@ -62,6 +63,7 @@ export function createStreamController({ onDisconnect, onError, log, provider, m
         clearTimeout(abortTimeout);
         abortTimeout = null;
       }
+      onComplete?.();
     },
 
     // Call on error
@@ -76,6 +78,7 @@ export function createStreamController({ onDisconnect, onError, log, provider, m
 
       if (error.name === "AbortError") {
         logStream("⚡", "ABORTED");
+        onError?.(error);
         return;
       }
 
