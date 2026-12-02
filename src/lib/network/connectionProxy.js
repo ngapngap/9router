@@ -66,14 +66,14 @@ function normalizeLegacyProxy(providerSpecificData = {}) {
 export async function resolveConnectionProxyConfig(
   providerSpecificData = {}
 ) {
+  let proxyPoolId = null;
   try {
     const proxyPoolIdRaw = normalizeString(
       providerSpecificData?.proxyPoolId
     );
 
     // "__none__" means explicitly disabled
-    const proxyPoolId =
-      proxyPoolIdRaw === "__none__" ? "" : proxyPoolIdRaw;
+    proxyPoolId = proxyPoolIdRaw === "__none__" ? null : proxyPoolIdRaw || null;
 
     const legacy = normalizeLegacyProxy(providerSpecificData);
 
@@ -186,14 +186,15 @@ export async function resolveConnectionProxyConfig(
     return {
       source: "error",
 
-      proxyPoolId: null,
+      proxyPoolId,
       proxyPool: null,
 
       connectionProxyEnabled: false,
       connectionProxyUrl: "",
       connectionNoProxy: "",
 
-      strictProxy: false,
+      // We could not verify whether the configured pool requires a proxy.
+      strictProxy: true,
     };
   }
 }

@@ -45,6 +45,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         pickedId = pickProxyPoolId(poolIds, strategy, providerId);
       }
       const resolvedProxy = await resolveConnectionProxyConfig({ proxyPoolId: pickedId || "" });
+      if (resolvedProxy.source === "error") return { proxyResolutionError: true };
       return {
         id: "noauth",
         connectionName: "Public",
@@ -174,6 +175,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     }
 
     const resolvedProxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+    if (resolvedProxy.source === "error") return { proxyResolutionError: true };
 
     return {
       authType: connection.authType,
