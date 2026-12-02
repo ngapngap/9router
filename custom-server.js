@@ -59,6 +59,66 @@ const origCreate = http.createServer.bind(http);
 const PEER_TOKEN = crypto.randomBytes(24).toString("hex");
 process.env.NINEROUTER_PEER_TOKEN = PEER_TOKEN;
 
+// ─── SSE write coalescing ───────────────────────────────────────────────────
+// The CPU profile is dominated by one socket write per SSE chunk (~25% self time:
+// writev/write/clearBuffer). Upstream deltas arrive every ~10-40ms, so holding
+// writes for 3ms batches them into one writev without visibly delaying tokens
+// (max added latency 3ms vs ~900ms upstream TTFT). Applied at the socket layer
+// so every endpoint benefits; passthrough for non-text chunks preserves
+// binary/typed-array callers, and callbacks still fire after the flush.
+const WRITE_COALESCE_MS = 3;
+const WRITE_COALESCE_MAX = 65536;
+function attachBatchedWrites(res) {
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+  let buf = [];
+  let bufLen = 0;
+  let timer = null;
+  let pendingCbs = [];
+  const drop = () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+    buf = []; bufLen = 0;
+    const cbs = pendingCbs; pendingCbs = [];
+    for (const cb of cbs) { try { cb(); } catch { /* user callback */ } }
+  };
+  const flush = () => {
+    timer = null;
+    const payload = buf.length === 1 ? buf[0] : (bufLen ? Buffer.concat(buf, bufLen) : null);
+    const cbs = pendingCbs;
+    buf = []; bufLen = 0; pendingCbs = [];
+    if (payload !== null && !res.destroyed) {
+      try { origWrite(payload); } catch { /* client gone mid-window */ }
+    }
+    for (const cb of cbs) { try { cb(); } catch { /* user callback */ } }
+  };
+  res.write = function (chunk, enc, cb) {
+    if (typeof enc === "function") { cb = enc; enc = undefined; }
+    if (res.destroyed) { drop(); return true; }
+    if (typeof chunk !== "string" && !Buffer.isBuffer(chunk) && !(chunk instanceof Uint8Array)) {
+      return origWrite(chunk, enc, cb);
+    }
+    if (typeof chunk === "string") { buf.push(Buffer.from(chunk, enc || "utf8")); bufLen += Buffer.byteLength(chunk); }
+    else { buf.push(chunk); bufLen += chunk.length; }
+    if (cb) pendingCbs.push(cb);
+    if (bufLen >= WRITE_COALESCE_MAX) flush();
+    else if (!timer) timer = setTimeout(flush, WRITE_COALESCE_MS);
+    return true;
+  };
+  res.end = function (chunk, enc, cb) {
+    if (typeof enc === "function") { cb = enc; enc = undefined; }
+    if (typeof chunk === "string") { buf.push(Buffer.from(chunk, enc || "utf8")); bufLen += Buffer.byteLength(chunk); }
+    else if (Buffer.isBuffer(chunk)) { buf.push(chunk); bufLen += chunk.length; }
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (!res.destroyed && bufLen) {
+      const payload = buf.length === 1 ? buf[0] : Buffer.concat(buf, bufLen);
+      buf = []; bufLen = 0;
+      try { origWrite(payload); } catch { /* client gone mid-window */ }
+    } else { buf = []; bufLen = 0; }
+    return origEnd(cb);
+  };
+  res.once("close", drop);
+}
+
 let backgroundRefreshStarted = false;
 
 function startBackgroundTokenRefreshFromCustomServer() {
@@ -116,6 +176,7 @@ http.createServer = (...args) => {
     req.headers["x-9r-real-ip"] = ip;
     req.headers["x-9r-peer-token"] = PEER_TOKEN;
     if (viaProxy) req.headers["x-9r-via-proxy"] = "1";
+    attachBatchedWrites(res);
     return handler(req, res);
   };
   const server = origCreate(...rest, wrapped);
