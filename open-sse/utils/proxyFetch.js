@@ -235,20 +235,35 @@ async function getDispatcher(proxyUrl, insecure = false) {
   if (!normalized && !insecure) return null;
 
   const key = `${normalized || "direct"}::${insecure ? "insecure" : "secure"}`;
-  if (!proxyDispatchers.has(key)) {
-    // Evict oldest entry if max size reached
-    if (proxyDispatchers.size >= MEMORY_CONFIG.proxyDispatchersMaxSize) {
-      proxyDispatchers.delete(proxyDispatchers.keys().next().value);
-    }
-    const { Agent, ProxyAgent } = await import("undici");
-    const connect = insecure ? { rejectUnauthorized: false } : undefined;
-    const dispatcher = normalized
-      ? new ProxyAgent({ uri: normalized, ...(insecure ? { requestTls: connect } : {}) })
-      : new Agent({ connect });
-    proxyDispatchers.set(key, dispatcher);
-  }
+  const cached = proxyDispatchers.get(key);
+  if (cached) return cached;
 
-  return proxyDispatchers.get(key);
+  const { Agent, ProxyAgent } = await import("undici");
+  // Another caller may have filled the cache while the import was pending.
+  const existing = proxyDispatchers.get(key);
+  if (existing) return existing;
+
+  const connect = insecure ? { rejectUnauthorized: false } : undefined;
+  const dispatcher = normalized
+    ? new ProxyAgent({ uri: normalized, ...(insecure ? { requestTls: connect } : {}) })
+    : new Agent({ connect });
+
+  if (proxyDispatchers.size >= MEMORY_CONFIG.proxyDispatchersMaxSize) {
+    const oldestKey = proxyDispatchers.keys().next().value;
+    const evicted = proxyDispatchers.get(oldestKey);
+    proxyDispatchers.delete(oldestKey);
+    // Let current callers hand off their fetch before gracefully draining.
+    // Never wait for an in-flight response or destroy its dispatcher.
+    setImmediate(async () => {
+      try {
+        await evicted.close();
+      } catch {
+        // A close failure must not break the replacement request.
+      }
+    });
+  }
+  proxyDispatchers.set(key, dispatcher);
+  return dispatcher;
 }
 
 async function fetchWithTlsFallback(url, options, proxyUrl) {
