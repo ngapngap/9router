@@ -1,15 +1,18 @@
-name: Build and Push Docker Image (master)
+name: Build and Push Docker Image (master & slim)
 
-# Auto-build on every push to master so `ghcr.io/ngapngap/9router:sha-<commit>`
-# always matches the newest commit. `:latest` is NOT touched here: it belongs to
-# the release flow (docker-publish.yml), which promotes it after a `vX.Y.Z` tag
-# passes its smoke test — so `docker pull ...:latest` returns a released version.
-# Numbered version tags stay exclusively with the release flow.
+# Auto-build on every push to master or slim:
+# - master -> `ghcr.io/ngapngap/9router:sha-<commit>`
+# - slim   -> `ghcr.io/ngapngap/9router:slim-sha-<commit>`
+# `:latest` is NOT touched here: it belongs to the release flow
+# (docker-publish.yml), which promotes it after a `vX.Y.Z` tag passes its smoke
+# test — so `docker pull ...:latest` returns a released version. Numbered
+# version tags stay exclusively with the release flow.
 
 on:
   push:
     branches:
       - master
+      - slim
     paths-ignore:
       - "**.md"
       - "docs/**"
@@ -17,10 +20,9 @@ on:
       - "images/**"
   workflow_dispatch:
 
-# Keep every master build in one FIFO queue (same policy as the release
-# flow) so `latest` always ends up pointing at the newest commit.
+# Keep each branch in its own FIFO queue; neither branch modifies `:latest`.
 concurrency:
-  group: docker-ci-${{ github.repository }}
+  group: docker-ci-${{ github.repository }}-${{ github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -76,8 +78,8 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=9router-ci-${{ matrix.suffix }}
-          cache-to: type=gha,mode=max,scope=9router-ci-${{ matrix.suffix }}
+          cache-from: type=gha,scope=9router-ci-${{ github.ref_name == 'slim' && 'slim-' || '' }}${{ matrix.suffix }}
+          cache-to: type=gha,mode=max,scope=9router-ci-${{ github.ref_name == 'slim' && 'slim-' || '' }}${{ matrix.suffix }}
           provenance: false
           sbom: false
 
@@ -138,6 +140,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      SHA_TAG: ${{ github.ref_name == 'slim' && 'slim-sha-' || 'sha-' }}${{ github.sha }}
 
     steps:
       - name: Download platform digests
@@ -158,9 +162,6 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Create and verify commit manifest
-        env:
-          GHCR_IMAGE: ${{ env.GHCR_IMAGE }}
-          SHA_TAG: sha-${{ github.sha }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -198,9 +199,6 @@ jobs:
           fi
 
       - name: Smoke-test resolved commit manifest
-        env:
-          GHCR_IMAGE: ${{ env.GHCR_IMAGE }}
-          SHA_TAG: sha-${{ github.sha }}
         run: |
           set -Eeuo pipefail
           container="9router-ci-manifest-smoke-${GITHUB_RUN_ID}"
@@ -229,12 +227,11 @@ jobs:
 
       - name: Summary
         env:
-          GHCR_IMAGE: ${{ env.GHCR_IMAGE }}
-          SHA_TAG: sha-${{ github.sha }}
+          BRANCH_NAME: ${{ github.ref_name }}
         run: |
           {
-            echo "### Published Docker images (master)"
+            echo "### Published Docker images (${BRANCH_NAME})"
             echo "- GHCR: \`${GHCR_IMAGE}:${SHA_TAG}\`"
-            echo "- GHCR: \`${GHCR_IMAGE}:latest\` is untouched by master builds — it moves only when a release tag is published"
+            echo "- GHCR: \`${GHCR_IMAGE}:latest\` is untouched by ${BRANCH_NAME} builds — it moves only when a release tag is published"
             echo "- Commit: \`${GITHUB_SHA}\`"
           } >> "$GITHUB_STEP_SUMMARY"
