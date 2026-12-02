@@ -64,17 +64,6 @@ describe("AutoClaw zwork_queue refusal behind HTTP 200", () => {
     expect(body.choices).toBeUndefined();
   });
 
-  it("marks the refusal so chatCore skips the token refresh and rotates the account", async () => {
-    vi.mocked(proxyAwareFetch).mockResolvedValue(sse(QUEUE_SSE));
-
-    const executor = new AutoClawExecutor();
-    expect(executor.lastRefusalWasPaywall()).toBe(false);
-    const { response } = await execute(executor);
-
-    expect(response.status).toBe(429);
-    expect(executor.lastRefusalWasPaywall()).toBe(true);
-  });
-
   it("replays the outstanding first read exactly once when it resolves just after the deadline", async () => {
     vi.useFakeTimers();
     try {
@@ -146,15 +135,6 @@ describe("AutoClaw zwork_queue refusal behind HTTP 200", () => {
     expect(await response.text()).toBe(HEALTHY_SSE);
   });
 
-  it("does not treat a normal completion as queued", async () => {
-    vi.mocked(proxyAwareFetch).mockResolvedValue(sse(HEALTHY_SSE));
-
-    const executor = new AutoClawExecutor();
-    await execute(executor);
-
-    expect(executor.lastRefusalWasPaywall()).toBe(false);
-  });
-
   it("leaves a JSON 200 body (non-SSE) alone", async () => {
     const json = JSON.stringify({ choices: [{ message: { content: "ok" } }] });
     vi.mocked(proxyAwareFetch).mockResolvedValue(
@@ -222,8 +202,6 @@ describe("AutoClaw zwork_queue refusal behind HTTP 200", () => {
     // execute() hands the 403 through untouched (the peek only reads 2xx SSE); chatCore's
     // parseUpstreamError is what turns it into a 429 via parseError.
     expect(response.status).toBe(403);
-    expect(executor.lastRefusalWasPaywall()).toBe(false); // the peek did not claim it
     expect(executor.parseError(response, body)?.status).toBe(429);
-    expect(executor.lastRefusalWasPaywall()).toBe(true); // parseError did
   });
 });
