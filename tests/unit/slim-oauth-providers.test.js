@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ proxy: vi.fn(), fetch: vi.fn() }));
+vi.mock("@/lib/network/initOutboundProxy", () => ({ ensureOutboundProxyInitialized: async () => true }));
 vi.mock("open-sse/utils/proxyFetch.js", () => ({ proxyAwareFetch: mocks.proxy }));
 import { getProvider, requestDeviceCode, pollForToken, fetchKiroProfileArn } from "../../src/lib/oauth/providers/index.js";
 import { validatePastedToken } from "../../src/lib/oauth/providers/autoclaw.js";
@@ -16,7 +17,7 @@ describe("retained OAuth implementations", () => {
     expect(validatePastedToken(access)).toMatchObject({ refresh: "" });
     for (const token of ["not.jwt", "x.invalid.y", jwt({ exp: 1 }), jwt({ exp: "99999999999" }), jwt({ sub: "none" })]) expect(() => validatePastedToken(token)).toThrow();
   });
-  it.each(["constructor", "__proto__", "claude", "codex"])("rejects removed/prototype provider %s", (provider) => expect(() => getProvider(provider)).toThrow("Unknown OAuth provider"));
+  it.each(["constructor", "__proto__", "claude"])("rejects removed/prototype provider %s", (provider) => expect(() => getProvider(provider)).toThrow("Unknown OAuth provider"));
   it.each(["workbuddy", "workbuddy-ai"])("keeps %s device flow and persists fetched uid", async (provider) => {
     mocks.fetch.mockResolvedValueOnce(response({ code: 0, data: { state: "state-1", authUrl: "https://official.test/signin" } })).mockResolvedValueOnce(response({ code: 11217 })).mockResolvedValueOnce(response({ code: 0, data: { accessToken: "access", refreshToken: "refresh", expiresIn: 3600 } })).mockResolvedValueOnce(response({ code: 0, data: { uid: "fetched-uid" } }));
     const device = await requestDeviceCode(provider, undefined, { tokenUrl: "https://evil.test" });

@@ -8,7 +8,7 @@ import { KiroService } from "@/lib/oauth/services/kiro.js";
 import { KILOCODE_CONFIG, WORKBUDDY_CONFIG, WORKBUDDY_AI_CONFIG } from "@/lib/oauth/constants/oauth.js";
 import { buildKimiHeaders } from "open-sse/config/appConstants.js";
 
-const OAUTH_PROVIDERS = new Set(["autoclaw", "glm", "workbuddy", "workbuddy-ai", "kiro", "kimi", "kimi-coding", "kilocode"]);
+const OAUTH_PROVIDERS = new Set(["codex", "autoclaw", "glm", "workbuddy", "workbuddy-ai", "kiro", "kimi", "kimi-coding", "kilocode"]);
 const OAUTH_CANONICAL = Object.freeze({ "kimi-coding": "kimi" });
 const SAFE_INVALID = "Invalid API key or expired credentials";
 const SAFE_NETWORK = "Could not reach provider";
@@ -153,6 +153,13 @@ async function refreshOAuthToken(connection, effectiveProxy) {
 
 async function runOAuthProbe(connection, token, effectiveProxy) {
   const provider = canonical(connection.provider);
+  if (provider === "codex") {
+    const data = connection.providerSpecificData;
+    const accountId = data?.workspaceId || data?.chatgptAccountId || data?.accountId;
+    return probe(PROVIDERS.codex.usage.url, { headers: {
+      Authorization: `Bearer ${token}`, ...(accountId ? { "ChatGPT-Account-ID": accountId } : {}),
+    } }, effectiveProxy);
+  }
   if (provider === "autoclaw") {
     const exp = decodeJwtExp(token);
     if (!exp) return safeFailure("Invalid access token");
@@ -226,6 +233,7 @@ export async function testSingleConnection(id) {
   const testedAt = new Date().toISOString();
   if (!connection) return { valid: false, error: "Connection not found", latencyMs: 0, testedAt };
   const effectiveProxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+  if (connection.provider === "codex" && effectiveProxy.source === "error") return { ...safeFailure(SAFE_NETWORK), latencyMs: 0, testedAt };
   if (effectiveProxy.connectionProxyEnabled && effectiveProxy.connectionProxyUrl && !effectiveProxy.vercelRelayUrl) {
     try {
       const proxyResult = await testProxyUrl({ proxyUrl: effectiveProxy.connectionProxyUrl });

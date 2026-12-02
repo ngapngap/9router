@@ -211,6 +211,9 @@ export async function createProviderConnection(data) {
       }
       const normalized = resetHealthStateOnActivation(existing, data);
       const merged = { ...existing, ...normalized, updatedAt: now };
+      if (data.provider === "codex" && data.authType === "oauth") {
+        merged.providerSpecificData = { ...existing.providerSpecificData, ...normalized.providerSpecificData };
+      }
       upsert(db, merged);
       result = merged;
       return;

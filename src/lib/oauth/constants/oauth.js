@@ -15,6 +15,7 @@ export const WORKBUDDY_AI_CONFIG = { ...PROVIDER_OAUTH["workbuddy-ai"] };
 // platform business JWT and finally a long-lived coding-plan API key (no
 // refresh grant).
 export const GLM_OAUTH_CONFIG = { ...PROVIDER_OAUTH["glm"] };
+export const CODEX_CONFIG = { ...PROVIDER_OAUTH.codex };
 export const KIRO_CONFIG = { ...PROVIDER_OAUTH["kiro"] };
 export const KILOCODE_CONFIG = { ...PROVIDER_OAUTH["kilocode"] };
 export const KIMI_CONFIG = {

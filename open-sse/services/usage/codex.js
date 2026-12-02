@@ -126,3 +126,23 @@ export async function getCodexUsage(accessToken, proxyOptions = null, providerSp
     throw new Error("Failed to fetch Codex usage");
   }
 }
+
+function resetCreditHeaders(accessToken, providerSpecificData) {
+  const accountId = getCodexAccountId(providerSpecificData);
+  return { Authorization: `Bearer ${accessToken}`, Accept: "application/json", ...(accountId ? { "ChatGPT-Account-ID": accountId } : {}) };
+}
+
+export async function requestCodexResetCredit(accessToken, proxyOptions, providerSpecificData, redeemRequestId = null) {
+  const headers = resetCreditHeaders(accessToken, providerSpecificData);
+  const url = redeemRequestId ? U("codex").resetCreditsConsumeUrl : U("codex").resetCreditsUrl;
+  const response = await proxyAwareFetch(url, {
+    method: redeemRequestId ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(15_000),
+    headers: { ...headers, ...(redeemRequestId ? { "Content-Type": "application/json" } : {}) },
+    ...(redeemRequestId ? { body: JSON.stringify({ redeem_request_id: redeemRequestId }) } : {}),
+  }, proxyOptions);
+  if (!response.ok) return { status: response.status };
+  const data = await response.json();
+  if (!redeemRequestId) return { status: response.status, availableCount: Math.max(0, toFiniteNumber(data?.available_count, 0)) };
+  const windowsReset = Math.max(0, toFiniteNumber(data?.windows_reset, 0));
+  return { status: response.status, code: data?.code === "no_credit" ? "no_credit" : data?.code === "reset" || windowsReset > 0 ? "reset" : null, windowsReset };
+}
