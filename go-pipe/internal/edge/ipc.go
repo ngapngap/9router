@@ -101,18 +101,15 @@ func (s *Server) control(ctx context.Context, endpoint string, payload []byte) (
 	return s.call(ctx, http.MethodPost, endpoint, ipcHost, h, bytesBody(payload), int64(len(payload)))
 }
 
-func (s *Server) notify(spec ipcv1.PipeSpec, outcome string) <-chan struct{} {
-	done := make(chan struct{})
+func (s *Server) notify(spec ipcv1.PipeSpec, outcome string) {
 	// Best effort and bounded. Node's hard lease is the safety net if the child is
 	// unavailable; never make client first byte wait for commit/account clearing.
 	select {
 	case s.callbacks <- struct{}{}:
 	default:
-		close(done)
-		return done
+		return
 	}
 	go func() {
-		defer close(done)
 		defer func() { <-s.callbacks }()
 		payload, err := ipcv1.EncodeCommit(ipcv1.Commit{V: 1, Kind: "commit", RequestID: spec.RequestID, AttemptID: spec.AttemptID, ConnectionID: spec.UsageMeta.ConnectionID, Outcome: outcome})
 		if err != nil {
@@ -128,5 +125,4 @@ func (s *Server) notify(spec ipcv1.PipeSpec, outcome string) <-chan struct{} {
 		defer res.Body.Close()
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1024))
 	}()
-	return done
 }

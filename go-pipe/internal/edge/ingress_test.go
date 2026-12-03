@@ -253,7 +253,7 @@ func TestAttemptHTTPErrorClassesDoNotLeakPayload(t *testing.T) {
 func TestRetryOnlyOnExplicitNodeDecisionAndPersistOnce(t *testing.T) {
 	for _, mode := range []string{"queue-then-ok", "reset-no-retry", "html-no-retry", "refused-before-write"} {
 		t.Run(mode, func(t *testing.T) {
-			var dispatches, retries, commitCalls, persisted atomic.Int32
+			var dispatches, retries, persisted atomic.Int32
 			d, _ := testDirectServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := dispatches.Add(1)
 				_, _ = io.Copy(io.Discard, r.Body)
@@ -313,9 +313,6 @@ func TestRetryOnlyOnExplicitNodeDecisionAndPersistOnce(t *testing.T) {
 					if err != nil {
 						t.Errorf("commit payload=%+v err=%v", commit, err)
 					}
-					if commit.Outcome == "committed" {
-						commitCalls.Add(1)
-					}
 					return &http.Response{StatusCode: 204, Body: http.NoBody, Header: make(http.Header)}, nil
 				default:
 					return nil, errors.New("unexpected IPC path")
@@ -325,7 +322,7 @@ func TestRetryOnlyOnExplicitNodeDecisionAndPersistOnce(t *testing.T) {
 			s.cfg.MarkCommitted = func(context.Context) bool { return mode != "refused-before-write" }
 			s.cfg.SubmitUsage = func(_ context.Context, event ipcv1.PipeUsage) error {
 				persisted.Add(1)
-				if event.EventID != "req1/attempt2/final" || event.Outcome != "completed" || event.Tokens.Input == nil || *event.Tokens.Input != 40 || commitCalls.Load() != 1 || s.retained.Load() != 0 {
+				if event.EventID != "req1/attempt2/final" || event.Outcome != "completed" || event.Tokens.Input == nil || *event.Tokens.Input != 40 || s.retained.Load() != 0 {
 					t.Errorf("unexpected durable terminal state: %+v", event)
 				}
 				return nil

@@ -101,7 +101,7 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request, h http.Header) 
 		defer next.inline.Body.Close()
 		release()
 		if !precommit.Stop() || ctx.Err() != nil {
-			uncommittedError(w, r)
+			uncommittedError(w)
 			return
 		}
 		writeRelay(w, r, next.inline)
@@ -125,7 +125,7 @@ func (s *Server) runAttempts(ctx context.Context, w http.ResponseWriter, r *http
 		stop := func(outcome string) { s.notify(spec, outcome) }
 		if ctx.Err() != nil {
 			stop("cancelled")
-			uncommittedError(w, r)
+			uncommittedError(w)
 			return
 		}
 		if spec.RequestID != requestID || attempts[spec.AttemptID] {
@@ -152,8 +152,9 @@ func (s *Server) runAttempts(ctx context.Context, w http.ResponseWriter, r *http
 		next.body = nil
 		body = nil
 		if err != nil {
-			if r.Context().Err() != nil {
+			if ctx.Err() != nil {
 				stop("cancelled")
+				uncommittedError(w)
 				return
 			}
 			// Any send without an authenticated explicit HTTP/refusal decision is
@@ -185,11 +186,10 @@ func (s *Server) runAttempts(ctx context.Context, w http.ResponseWriter, r *http
 				forwardPipeHeaders(h, res.Header, spec.ResponsePolicy.ForwardHeaders)
 				return true
 			}
-			var committed <-chan struct{}
-			sink.afterStart = func() { committed = s.notify(spec, "committed") }
+			sink.afterStart = func() { s.notify(spec, "committed") }
 			stats, streamErr := runStream(ctx, spec, res.Body, sink)
 			if sink.started {
-				s.terminalUsage(spec, stats, streamErr, sink.err, r.Context(), ctx, committed)
+				s.terminalUsage(spec, stats, streamErr, sink.err, r.Context(), ctx)
 				if sink.err != nil {
 					panic(http.ErrAbortHandler)
 				}
@@ -197,7 +197,7 @@ func (s *Server) runAttempts(ctx context.Context, w http.ResponseWriter, r *http
 			}
 			if ctx.Err() != nil || sink.err != nil {
 				stop("cancelled")
-				uncommittedError(w, r)
+				uncommittedError(w)
 				return
 			}
 			if stats.Queue != nil {
@@ -258,7 +258,7 @@ func (s *Server) runAttempts(ctx context.Context, w http.ResponseWriter, r *http
 				if precommit.Stop() && ctx.Err() == nil {
 					writeRelay(w, r, next.inline)
 				} else {
-					uncommittedError(w, r)
+					uncommittedError(w)
 				}
 			}()
 			return
@@ -272,11 +272,11 @@ func (s *Server) runAttempts(ctx context.Context, w http.ResponseWriter, r *http
 	}
 }
 
-func uncommittedError(w http.ResponseWriter, r *http.Request) {
+func uncommittedError(w http.ResponseWriter) {
 	publicError(w, http.StatusServiceUnavailable, "request ended before upstream committed")
 }
 
-func (s *Server) terminalUsage(spec ipcv1.PipeSpec, stats benchmark.Stats, streamErr, writeErr error, client, attempt context.Context, commitDone <-chan struct{}) {
+func (s *Server) terminalUsage(spec ipcv1.PipeSpec, stats benchmark.Stats, streamErr, writeErr error, client, attempt context.Context) {
 	outcome := "completed"
 	if writeErr != nil || client.Err() != nil || attempt.Err() != nil {
 		outcome = "cancelled"
@@ -289,28 +289,20 @@ func (s *Server) terminalUsage(spec ipcv1.PipeSpec, stats benchmark.Stats, strea
 	if facts.Input != nil || facts.Output != nil || facts.CachedInput != nil || facts.CacheCreation != nil || facts.ReasoningOutput != nil {
 		source = "reported"
 		tokens = ipcv1.UsageTokens{Input: facts.Input, Output: facts.Output, CachedInput: facts.CachedInput, CacheCreation: facts.CacheCreation, ReasoningOutput: facts.ReasoningOutput}
-	} else {
-		if spec.EstimatedInputTokens >= 0 {
-			input := spec.EstimatedInputTokens
-			tokens.Input = &input
+	} else if stats.ContentUnits > 0 {
+		// An admission estimate is not evidence of upstream usage on its own.
+		input := spec.EstimatedInputTokens
+		tokens.Input = &input
+		output := int64(stats.ContentUnits / 4)
+		if output < 1 {
+			output = 1
 		}
-		if stats.ContentUnits > 0 {
-			output := int64(stats.ContentUnits / 4)
-			if output < 1 {
-				output = 1
-			}
-			tokens.Output = &output
-		}
-		if tokens.Input != nil || tokens.Output != nil {
-			source = "estimated"
-		}
+		tokens.Output = &output
+		source = "estimated"
 	}
 	event := ipcv1.PipeUsage{V: 1, Kind: "pipeUsage", EventID: spec.RequestID + "/" + spec.AttemptID + "/final", RequestID: spec.RequestID, AttemptID: spec.AttemptID, Outcome: outcome, UsageSource: source, Committed: true, Truncated: stats.Truncated, Tokens: tokens, UsageMeta: spec.UsageMeta}
-	// First bytes never wait for IPC. Preserve callback→usage ordering for quick
-	// finishes, while still persisting locally when Node is offline/crashed.
-	if commitDone != nil {
-		<-commitDone
-	}
+	// Persist synchronously, without waiting for the best-effort commit RPC.
+	// Its account-clear side effect is independent of terminal accounting.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := s.cfg.SubmitUsage(ctx, event); err != nil && s.cfg.ReportUsageFailure != nil {
