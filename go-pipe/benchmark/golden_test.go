@@ -207,7 +207,7 @@ func TestCapturedNodeGoldenParity(t *testing.T) {
 		if g.Status != fixture.ExpectedStatus || g.Comparison != nil {
 			t.Fatalf("oracle record does not match fixture contract: %s", g.CaseID)
 		}
-		media, err := mime.ParseMediaType(g.ContentType)
+		media, _, err := mime.ParseMediaType(g.ContentType)
 		if err != nil {
 			t.Fatalf("invalid oracle content type: %s", g.CaseID)
 		}
