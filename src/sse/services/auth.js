@@ -14,6 +14,7 @@ let selectionMutex = Promise.resolve();
  * @param {string} provider - Provider name
  * @param {Set<string>|string|null} excludeConnectionIds - Connection ID(s) to exclude (for retry with next account)
  * @param {string|null} model - Model name for per-model rate limit filtering
+ * @param {object} options - May carry the normalized requestedModel for Codex account eligibility
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
   // Normalize to Set for consistent handling
@@ -44,6 +45,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         pickedId = pickProxyPoolId(poolIds, strategy, providerId);
       }
       const resolvedProxy = await resolveConnectionProxyConfig({ proxyPoolId: pickedId || "" });
+      if (resolvedProxy.source === "error") return { proxyResolutionError: true };
       return {
         id: "noauth",
         connectionName: "Public",
@@ -68,8 +70,16 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       return null;
     }
 
+    const requestedModel = options?.requestedModel || model;
+    const eligibleConnections = providerId === "codex" && requestedModel
+      ? connections.filter(connection => {
+        const enabled = connection.providerSpecificData?.enabledModels;
+        return !Array.isArray(enabled) || enabled.length === 0 || enabled.includes(requestedModel);
+      })
+      : connections;
+
     // Filter out model-locked and excluded connections.
-    const availableConnections = connections.filter(c => {
+    const availableConnections = eligibleConnections.filter(c => {
       if (excludeSet.has(c.id)) return false;
       if (isModelLockActive(c, model)) return false;
       return true;
@@ -87,7 +97,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
 
     if (availableConnections.length === 0) {
       // Find earliest persistent lock for retry timing.
-      const lockedConns = connections.filter(c => isModelLockActive(c, model));
+      const lockedConns = eligibleConnections.filter(c => isModelLockActive(c, model));
       const expiries = lockedConns.map(c => getEarliestModelLockUntil(c)).filter(Boolean);
       const earliest = expiries.sort()[0] || null;
       if (earliest) {
@@ -165,6 +175,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     }
 
     const resolvedProxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+    if (resolvedProxy.source === "error") return { proxyResolutionError: true };
 
     return {
       authType: connection.authType,

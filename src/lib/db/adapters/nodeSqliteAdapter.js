@@ -61,17 +61,17 @@ export async function createNodeSqliteAdapter(filePath) {
   }, CHECKPOINT_INTERVAL_MS);
   if (typeof checkpointTimer.unref === "function") checkpointTimer.unref();
 
+  let closed = false;
+  let txDepth = 0;
   function gracefulClose() {
-    // Other processes may still be writing; TRUNCATE waits for them while holding
-    // the checkpoint lock and can make their 5s busy timeouts expire on shutdown.
+    if (closed) return;
+    clearInterval(checkpointTimer);
+    // Do not wait for other WAL readers/writers on shutdown.
     try { db.exec("PRAGMA wal_checkpoint(PASSIVE)"); } catch {}
-    try { stmtCache.clear(); } catch {}
-    try { db.close(); } catch {}
+    stmtCache.clear();
+    db.close();
+    closed = true;
   }
-  const onShutdown = () => gracefulClose();
-  process.once("beforeExit", onShutdown);
-  process.once("SIGINT", () => { onShutdown(); process.exit(0); });
-  process.once("SIGTERM", () => { onShutdown(); process.exit(0); });
 
   return {
     driver: "node:sqlite",
@@ -87,23 +87,28 @@ export async function createNodeSqliteAdapter(filePath) {
     },
     exec(sql) { return db.exec(sql); },
     transaction(fn) {
-      // node:sqlite has no transaction wrapper. Use SAVEPOINT for nested support.
-      const sp = `sp_${Math.random().toString(36).slice(2)}`;
-      db.exec(`SAVEPOINT ${sp}`);
+      const depth = txDepth;
+      const sp = `adapter_tx_${depth}`;
+      db.exec(depth === 0 ? "BEGIN IMMEDIATE" : `SAVEPOINT ${sp}`);
+      txDepth++;
       try {
-        const r = fn();
-        db.exec(`RELEASE ${sp}`);
-        return r;
-      } catch (e) {
-        try { db.exec(`ROLLBACK TO ${sp}`); db.exec(`RELEASE ${sp}`); } catch {}
-        throw e;
+        const result = fn();
+        if (result && typeof result.then === "function") {
+          throw new TypeError("Transaction function cannot return a promise");
+        }
+        db.exec(depth === 0 ? "COMMIT" : `RELEASE ${sp}`);
+        return result;
+      } catch (error) {
+        try {
+          db.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${sp}; RELEASE ${sp}`);
+        } catch { /* SQLite may already have rolled back the transaction. */ }
+        throw error;
+      } finally {
+        txDepth = depth;
       }
     },
     checkpoint() { try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch {} },
-    close() {
-      clearInterval(checkpointTimer);
-      gracefulClose();
-    },
+    close: gracefulClose,
     raw: db,
   };
 }

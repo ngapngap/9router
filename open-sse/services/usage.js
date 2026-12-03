@@ -6,6 +6,7 @@
  */
 
 import { getAutoClawUsage } from "./usage/autoclaw.js";
+import { getCodexUsage } from "./usage/codex.js";
 import { getGlmUsage } from "./usage/glm.js";
 import { getWorkBuddyUsage, getWorkBuddyAiUsage } from "./usage/workbuddy.js";
 import { getKiroUsage } from "./usage/kiro.js";
@@ -21,6 +22,7 @@ const USAGE_HANDLERS = {
   "glm-cn": (c) => getGlmUsage(c.apiKey || c.accessToken, c.provider, c.proxyOptions, c.providerSpecificData),
   workbuddy: (c) => getWorkBuddyUsage(c.accessToken, c.apiKey, c.providerSpecificData, c.proxyOptions),
   "workbuddy-ai": (c) => getWorkBuddyAiUsage(c.accessToken, c.apiKey, c.providerSpecificData, c.proxyOptions),
+  codex: (c) => getCodexUsage(c.accessToken, c.proxyOptions, c.providerSpecificData),
   autoclaw: (c) => getAutoClawUsage(c.accessToken, c.proxyOptions),
   kiro: (c) => getKiroUsage(c.accessToken || c.apiKey, c.providerSpecificData, c.proxyOptions),
   kimi: (c) => getKimiUsage(c.accessToken, c.apiKey, c.proxyOptions, c.providerSpecificData),

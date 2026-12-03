@@ -1,3 +1,4 @@
+import { getShutdownHooks } from "../../shutdownHooks.js";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 
@@ -56,14 +57,20 @@ async function getObservabilityConfig() {
 
 let writeBuffer = [];
 let flushTimer = null;
-let isFlushing = false;
+let flushPromise = null;
+const pendingSaves = new Set();
+
+const SENSITIVE_HEADER_PARTS = ["authorization", "x-api-key", "cookie", "token", "api-key"];
+const isSensitiveHeader = (name) => {
+  const normalized = name.toLowerCase();
+  return SENSITIVE_HEADER_PARTS.some((part) => normalized.includes(part));
+};
 
 function sanitizeHeaders(headers) {
   if (!headers || typeof headers !== "object") return {};
-  const sensitiveKeys = ["authorization", "x-api-key", "cookie", "token", "api-key"];
   const sanitized = { ...headers };
   for (const key of Object.keys(sanitized)) {
-    if (sensitiveKeys.some((s) => key.toLowerCase().includes(s))) delete sanitized[key];
+    if (isSensitiveHeader(key)) delete sanitized[key];
   }
   return sanitized;
 }
@@ -77,18 +84,68 @@ function generateDetailId(model) {
   return `${timestamp}-${random}-${modelPart}`;
 }
 
-function truncateField(obj, maxSize) {
-  const str = JSON.stringify(obj || {});
-  if (str.length > maxSize) {
-    return { _truncated: true, _originalSize: str.length, _preview: str.substring(0, 200) };
+// Build a plain snapshot before enqueueing. Check the JSON size during the
+// walk so a huge string/array never reaches JSON.stringify, even indirectly via
+// a getter or toJSON hook. Oversize fields contain no raw prefix to leak.
+function boundDetailField(value, maxSize) {
+  let remaining = Math.min(64 * 1024, Number.isFinite(maxSize) && maxSize > 0 ? maxSize : DEFAULT_MAX_JSON_SIZE);
+  const oversized = Symbol();
+  const charge = (n) => {
+    remaining -= n;
+    if (remaining < 0) throw oversized;
+  };
+  const chargeString = (text) => {
+    charge(text.length + 2); // Minimum length including quotes.
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      // Conservative for controls and surrogate pairs, including lone surrogates.
+      if (code < 32 || (code >= 0xd800 && code <= 0xdfff)) charge(5);
+      else if (code === 34 || code === 92) charge(1);
+    }
+  };
+  const snapshot = (item, depth, headerValues = false) => {
+    if (depth > 16) throw oversized;
+    if (typeof item === "string") { chargeString(item); return item; }
+    if (typeof item === "number") { charge(String(Number.isFinite(item) ? item : null).length); return item; }
+    if (typeof item === "boolean") { charge(item ? 4 : 5); return item; }
+    if (!item || typeof item !== "object") { charge(4); return null; }
+    if (Array.isArray(item)) {
+      charge(2 + Math.max(0, item.length - 1));
+      const result = [];
+      for (let i = 0; i < item.length; i++) {
+        result.push(snapshot(Object.getOwnPropertyDescriptor(item, i)?.value, depth + 1));
+      }
+      return result;
+    }
+    charge(2);
+    const result = Object.create(null);
+    let first = true;
+    for (const key in item) {
+      if (!Object.hasOwn(item, key)) continue;
+      chargeString(key); // Redacted/ignored keys also consume the work budget.
+      if (headerValues && isSensitiveHeader(key)) continue;
+      const property = Object.getOwnPropertyDescriptor(item, key);
+      if (!property || !("value" in property) || property.value === undefined || typeof property.value === "function") continue;
+      charge(first ? 1 : 2); // Colon and optional comma.
+      first = false;
+      result[key] = snapshot(property.value, depth + 1, key.toLowerCase() === "headers");
+    }
+    return result;
+  };
+  try { return snapshot(value || {}, 0); } catch (error) {
+    if (error !== oversized) throw error;
+    return { _truncated: true };
   }
-  return obj || {};
 }
 
-async function flushToDatabase() {
-  if (isFlushing) return;
-  if (writeBuffer.length === 0) return;
-  isFlushing = true;
+function flushToDatabase() {
+  if (flushPromise) return flushPromise;
+  if (writeBuffer.length === 0) return Promise.resolve();
+  flushPromise = writeDetails().finally(() => { flushPromise = null; });
+  return flushPromise;
+}
+
+async function writeDetails() {
   try {
     // Drain entire buffer (loop in case more pushed during await)
     while (writeBuffer.length > 0) {
@@ -100,7 +157,6 @@ async function flushToDatabase() {
         for (const item of items) {
           if (!item.id) item.id = generateDetailId(item.model);
           if (!item.timestamp) item.timestamp = new Date().toISOString();
-          if (item.request?.headers) item.request.headers = sanitizeHeaders(item.request.headers);
 
           const record = {
             id: item.id,
@@ -111,11 +167,11 @@ async function flushToDatabase() {
             status: item.status || null,
             latency: item.latency || {},
             tokens: item.tokens || {},
-            request: truncateField(item.request, config.maxJsonSize),
-            providerRequest: truncateField(item.providerRequest, config.maxJsonSize),
-            providerResponse: truncateField(item.providerResponse, config.maxJsonSize),
-            response: truncateField(item.response, config.maxJsonSize),
-                    };
+            request: item.request,
+            providerRequest: item.providerRequest,
+            providerResponse: item.providerResponse,
+            response: item.response,
+          };
 
           db.run(
             `INSERT INTO requestDetails(id, timestamp, provider, model, connectionId, status, data) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, provider = excluded.provider, model = excluded.model, connectionId = excluded.connectionId, status = excluded.status, data = excluded.data`,
@@ -134,16 +190,33 @@ async function flushToDatabase() {
     }
   } catch (e) {
     console.error("[requestDetailsRepo] Batch write failed:", e);
-  } finally {
-    isFlushing = false;
+    throw e;
   }
 }
 
-export async function saveRequestDetail(detail) {
+export function saveRequestDetail(detail) {
+  const pending = queueRequestDetail(detail);
+  pendingSaves.add(pending);
+  const done = () => pendingSaves.delete(pending);
+  pending.then(done, done);
+  return pending;
+}
+
+async function queueRequestDetail(detail) {
   const config = await getObservabilityConfig();
   if (!config.enabled) {return;}
 
-  writeBuffer.push(detail);
+  const { id, provider, model, connectionId, timestamp, status } = detail;
+  const bounded = {
+    id, provider, model, connectionId, timestamp, status,
+    latency: boundDetailField(detail.latency, config.maxJsonSize),
+    tokens: boundDetailField(detail.tokens, config.maxJsonSize),
+    request: boundDetailField(detail.request, config.maxJsonSize),
+    providerRequest: boundDetailField(detail.providerRequest, config.maxJsonSize),
+    providerResponse: boundDetailField(detail.providerResponse, config.maxJsonSize),
+    response: boundDetailField(detail.response, config.maxJsonSize),
+  };
+  writeBuffer.push(bounded);
 
   // Trigger immediate flush if batch threshold reached.
   // flushToDatabase() drains entire buffer in a loop, so all pushes during await are persisted.
@@ -203,21 +276,11 @@ export async function getRequestDetailById(id) {
   return row ? parseJson(row.data, null) : null;
 }
 
-const _shutdownHandler = async () => {
+async function flushRequestDetails() {
+  // Some terminal callbacks fire-and-forget the async config lookup before enqueueing.
+  await Promise.all([...pendingSaves]);
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-  if (writeBuffer.length > 0) await flushToDatabase();
-};
-
-function ensureShutdownHandler() {
-  process.off("beforeExit", _shutdownHandler);
-  process.off("SIGINT", _shutdownHandler);
-  process.off("SIGTERM", _shutdownHandler);
-  process.off("exit", _shutdownHandler);
-
-  process.on("beforeExit", _shutdownHandler);
-  process.on("SIGINT", _shutdownHandler);
-  process.on("SIGTERM", _shutdownHandler);
-  process.on("exit", _shutdownHandler);
+  await flushToDatabase();
 }
 
-ensureShutdownHandler();
+getShutdownHooks().flush.add(flushRequestDetails);

@@ -1,14 +1,18 @@
-name: Build and Push Docker Image (master)
+name: Build and Push Docker Image (master & slim)
 
-# Auto-build on every push to master so `ghcr.io/ngapngap/9router:latest`
-# always matches the newest commit without cutting a version tag.
-# Numbered version tags stay exclusively with the release flow
-# (docker-publish.yml).
+# Auto-build on every push to master or slim:
+# - master -> `ghcr.io/ngapngap/9router:sha-<commit>`
+# - slim   -> `ghcr.io/ngapngap/9router:slim-sha-<commit>`
+# `:latest` is NOT touched here: it belongs to the release flow
+# (docker-publish.yml), which promotes it after a `vX.Y.Z` tag passes its smoke
+# test — so `docker pull ...:latest` returns a released version. Numbered
+# version tags stay exclusively with the release flow.
 
 on:
   push:
     branches:
       - master
+      - slim
     paths-ignore:
       - "**.md"
       - "docs/**"
@@ -16,10 +20,9 @@ on:
       - "images/**"
   workflow_dispatch:
 
-# Keep every master build in one FIFO queue (same policy as the release
-# flow) so `latest` always ends up pointing at the newest commit.
+# Keep each branch in its own FIFO queue; neither branch modifies `:latest`.
 concurrency:
-  group: docker-ci-${{ github.repository }}
+  group: docker-ci-${{ github.repository }}-${{ github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -75,8 +78,8 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=9router-ci-${{ matrix.suffix }}
-          cache-to: type=gha,mode=max,scope=9router-ci-${{ matrix.suffix }}
+          cache-from: type=gha,scope=9router-ci-${{ github.ref_name == 'slim' && 'slim-' || '' }}${{ matrix.suffix }}
+          cache-to: type=gha,mode=max,scope=9router-ci-${{ github.ref_name == 'slim' && 'slim-' || '' }}${{ matrix.suffix }}
           provenance: false
           sbom: false
 
@@ -137,6 +140,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      SHA_TAG: ${{ github.ref_name == 'slim' && 'slim-sha-' || 'sha-' }}${{ github.sha }}
 
     steps:
       - name: Download platform digests
@@ -157,9 +162,6 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Create and verify commit manifest
-        env:
-          GHCR_IMAGE: ${{ env.GHCR_IMAGE }}
-          SHA_TAG: sha-${{ github.sha }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -180,15 +182,14 @@ jobs:
             sources+=("${GHCR_IMAGE}@${digest}")
           done
 
+          # Only the commit tag is published here. `latest` belongs to the
+          # release flow (docker-publish.yml), so pulling `:latest` always gets
+          # the newest tagged release instead of the newest dev commit.
           docker buildx imagetools create \
             --tag "${GHCR_IMAGE}:${SHA_TAG}" \
             "${sources[@]}"
 
-          docker buildx imagetools create \
-            --tag "${GHCR_IMAGE}:latest" \
-            "${sources[@]}"
-
-          docker buildx imagetools inspect --raw "${GHCR_IMAGE}:latest" > "$RUNNER_TEMP/ci-manifest.json"
+          docker buildx imagetools inspect --raw "${GHCR_IMAGE}:${SHA_TAG}" > "$RUNNER_TEMP/ci-manifest.json"
           expected=$'linux/amd64\nlinux/arm64'
           actual="$(jq -r '[.manifests[] | select(.platform != null and .platform.os != null and .platform.architecture != null) | "\(.platform.os)/\(.platform.architecture)"] | sort | .[]' "$RUNNER_TEMP/ci-manifest.json")"
           if [[ "$actual" != "$expected" ]]; then
@@ -197,9 +198,7 @@ jobs:
             exit 1
           fi
 
-      - name: Smoke-test resolved latest manifest
-        env:
-          GHCR_IMAGE: ${{ env.GHCR_IMAGE }}
+      - name: Smoke-test resolved commit manifest
         run: |
           set -Eeuo pipefail
           container="9router-ci-manifest-smoke-${GITHUB_RUN_ID}"
@@ -209,31 +208,30 @@ jobs:
             --name "$container" \
             --platform linux/amd64 \
             --publish 20128:20128 \
-            "${GHCR_IMAGE}:latest"
+            "${GHCR_IMAGE}:${SHA_TAG}"
 
           for attempt in {1..30}; do
             if curl --fail --silent --show-error http://127.0.0.1:20128/api/health; then
-              echo "Resolved latest manifest health check passed"
+              echo "Resolved commit manifest health check passed"
               exit 0
             fi
             if (( attempt % 5 == 0 )); then
-              echo "Waiting for resolved latest health check (${attempt}/30)" >&2
+              echo "Waiting for resolved commit health check (${attempt}/30)" >&2
             fi
             sleep 2
           done
 
-          echo "Resolved latest health check failed; container logs follow:" >&2
+          echo "Resolved commit health check failed; container logs follow:" >&2
           docker logs "$container" || true
           exit 1
 
       - name: Summary
         env:
-          GHCR_IMAGE: ${{ env.GHCR_IMAGE }}
-          SHA_TAG: sha-${{ github.sha }}
+          BRANCH_NAME: ${{ github.ref_name }}
         run: |
           {
-            echo "### Published Docker images (master)"
-            echo "- GHCR: \`${GHCR_IMAGE}:latest\`"
+            echo "### Published Docker images (${BRANCH_NAME})"
             echo "- GHCR: \`${GHCR_IMAGE}:${SHA_TAG}\`"
+            echo "- GHCR: \`${GHCR_IMAGE}:latest\` is untouched by ${BRANCH_NAME} builds — it moves only when a release tag is published"
             echo "- Commit: \`${GITHUB_SHA}\`"
           } >> "$GITHUB_STEP_SUMMARY"

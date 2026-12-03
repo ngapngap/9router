@@ -1,5 +1,6 @@
 import { DefaultExecutor } from "./default.js";
 import { AutoClawExecutor } from "./autoclaw.js";
+import { CodexExecutor } from "./codex.js";
 import { GlmExecutor } from "./glm.js";
 import { WorkBuddyExecutor, WorkBuddyAiExecutor } from "./workbuddy.js";
 import { KiroExecutor } from "./kiro.js";
@@ -11,6 +12,7 @@ import { OpenCodeZenExecutor } from "./opencode-zen.js";
 // specialized executor; OpenAI-compatible providers use DefaultExecutor.
 const executors = {
   autoclaw: new AutoClawExecutor(),
+  codex: new CodexExecutor(),
   glm: new GlmExecutor(),
   workbuddy: new WorkBuddyExecutor(),
   "workbuddy-ai": new WorkBuddyAiExecutor(),
@@ -35,6 +37,7 @@ export function hasSpecializedExecutor(provider) {
 export { BaseExecutor } from "./base.js";
 export { DefaultExecutor } from "./default.js";
 export { AutoClawExecutor } from "./autoclaw.js";
+export { CodexExecutor } from "./codex.js";
 export { GlmExecutor } from "./glm.js";
 export { WorkBuddyExecutor, WorkBuddyAiExecutor } from "./workbuddy.js";
 export { KiroExecutor } from "./kiro.js";

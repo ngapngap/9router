@@ -35,7 +35,6 @@ const QUOTA_WORDS = /额度|余额|积分|用完|用尽|quota|insufficient[_ ]?(
 const PAYWALL_CODE = "810001";
 const PAYVIEW_KINDS = new Set(["pay-view", "pay-cn", "upgrade", "subscribe"]);
 // How long a parsed refusal is remembered as "the last error" for the refresh shortcut.
-const REFUSAL_MEMORY_MS = 30 * 1000;
 const BANNED_WORDS = /\bbanned\b|封禁|封号|账号异常|账户异常|account (has been |is |was )?(suspended|frozen|disabled|blocked|restricted)/i;
 // AutoClaw's queue system answers a request it will not start right now with HTTP 200 and
 // an SSE stream that never carries an assistant delta:
@@ -289,28 +288,37 @@ async function queueRefusal(response, signal = null) {
   const decoder = new TextDecoder();
   const head = [];
   let text = "";
+  let inspectedBytes = 0;
   let timer = null;
   let ended = false;
+  let pendingRead = null;
+  let readFailure = null;
   const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve("__deadline__"), QUEUE_PEEK_MS); });
 
   try {
-    while (text.length < QUEUE_PEEK_BYTES) {
+    while (inspectedBytes < QUEUE_PEEK_BYTES) {
       if (signal?.aborted) break; // client gone: fail open, the stream layer reports it
-      const res = await Promise.race([reader.read(), deadline]);
-      if (res === "__deadline__") break; // bound reached: fail open
+      pendingRead = reader.read();
+      const res = await Promise.race([pendingRead, deadline]);
+      if (res === "__deadline__") break; // hand the outstanding read to replay
+      pendingRead = null;
       const { done, value } = res;
       if (done) { ended = true; break; }
       head.push(value);
-      text += decoder.decode(value, { stream: true });
+      // Retain the entire chunk for replay, but never inspect the suffix past the byte cap.
+      const prefix = value.subarray(0, QUEUE_PEEK_BYTES - inspectedBytes);
+      inspectedBytes += prefix.byteLength;
+      text += decoder.decode(prefix, { stream: true });
       // The queue frame is complete as soon as its data line arrives — decide on it right
       // away instead of waiting for the stream to close (the upstream may hold it open).
       if (sawQueueFrame(text)) break;
       if (sawContentFrame(text)) break; // a real turn: stop peeking at once
     }
-    if (ended || (!sawContentFrame(text) && !sawQueueFrame(text))) text += decoder.decode();
-  } catch {
-    // A read error belongs to the stream layer, not here: replay and let it report.
-    ended = true;
+    if (ended) text += decoder.decode();
+  } catch (error) {
+    // Replay the observed prefix first, then surface the original read failure.
+    readFailure = { error };
+    pendingRead = null;
   } finally {
     if (timer) { clearTimeout(timer); timer = null; }
   }
@@ -333,25 +341,33 @@ async function queueRefusal(response, signal = null) {
     };
   }
 
-  // Healthy (or unreadable): rebuild the body so the consumed bytes are replayed in order.
-  // `ended` means the peek already drained the whole stream, so the head it buffered IS the
-  // complete body — nothing is left to read.
+  // Replay the original chunks before touching the outstanding read or exposing an error.
+  // An eager pull could otherwise error the replacement stream and discard queued prefix bytes.
+  let replayIndex = 0;
   const body = new ReadableStream({
-    start(controller) {
-      for (const chunk of head) controller.enqueue(chunk);
-    },
     async pull(controller) {
+      if (replayIndex < head.length) {
+        controller.enqueue(head[replayIndex]);
+        head[replayIndex++] = null;
+        return;
+      }
+      if (readFailure) { controller.error(readFailure.error); return; }
       if (ended) { controller.close(); return; }
       try {
-        const { done, value } = await reader.read();
+        const read = pendingRead ?? reader.read();
+        pendingRead = null;
+        const { done, value } = await read;
         if (done) { controller.close(); return; }
         controller.enqueue(value);
       } catch (err) {
         controller.error(err);
       }
     },
-    cancel(reason) { try { reader.cancel(reason); } catch { /* already closed */ } },
-  });
+    async cancel(reason) {
+      head.length = 0;
+      try { await reader.cancel(reason); } catch { /* already closed */ }
+    },
+  }, { highWaterMark: 0 });
   return {
     queued: false,
     response: new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers }),
@@ -371,10 +387,6 @@ class AutoClawExecutorBase extends DefaultExecutor {
         const d = JSON.parse(bodyText);
         const message = String(d?.message ?? d?.msg ?? d?.error?.message ?? "");
         const code = d?.code ?? d?.error?.code ?? null;
-        if (String(code) === "810000" || QUOTA_WORDS.test(message)) {
-          this.lastPaywall = Date.now();
-          return { status: 429, message: "AutoClaw: " + (message || "quota exhausted"), resetsAtMs: null };
-        }
         if (String(code) === "410004" || BANNED_WORDS.test(message)) {
           return { status: 403, message: "AutoClaw: " + (message || "account refused"), keepSignIn: true };
         }
@@ -385,15 +397,6 @@ class AutoClawExecutorBase extends DefaultExecutor {
 }
 
 export class AutoClawExecutor extends AutoClawExecutorBase {
-  /**
-   * True when the last error this executor produced was a paywall / no-points refusal.
-   * A refused account answers the same way after a token refresh, so chatCore must
-   * not spend a refresh and a duplicate request on it.
-   */
-  lastRefusalWasPaywall(withinMs = REFUSAL_MEMORY_MS) {
-    return Boolean(this.lastPaywall && Date.now() - this.lastPaywall <= withinMs);
-  }
-
   /**
    * A paywall / no-points refusal, or null.
    *
@@ -407,7 +410,6 @@ export class AutoClawExecutor extends AutoClawExecutorBase {
    */
   readPaywall(response, bodyText) {
     const status = Number(response?.status);
-    if (status !== 402 && status !== 403) return null;
     let message = "";
     let code = null;
     let kind = null;
@@ -418,11 +420,10 @@ export class AutoClawExecutor extends AutoClawExecutorBase {
       kind = d?.action?.kind ?? d?.error?.action?.kind ?? null;
     } catch { /* not JSON: fall through to the word list below */ }
 
-    const paywall = String(code) === PAYWALL_CODE
-      || (kind && PAYVIEW_KINDS.has(String(kind)))
-      || QUOTA_WORDS.test(message);
-    if (!paywall) return null;
-    this.lastPaywall = Date.now();
+    const quota = String(code) === "810000" || QUOTA_WORDS.test(message);
+    const paywall = (status === 401 || status === 402 || status === 403)
+      && (String(code) === PAYWALL_CODE || (kind && PAYVIEW_KINDS.has(String(kind))));
+    if (!paywall && !quota) return null;
     return {
       status: 429,
       message: "AutoClaw: " + (message || (kind === "pay-view" ? "plan does not include this model" : "no quota left on this account")),
@@ -545,7 +546,6 @@ export class AutoClawExecutor extends AutoClawExecutorBase {
     // token refresh (a queue slot does not improve because the token was re-minted).
     const peeked = await queueRefusal(result.response, options?.signal);
     if (!peeked) return result;
-    if (peeked.queued) this.lastPaywall = Date.now();
     return { ...result, response: peeked.response };
   }
 }

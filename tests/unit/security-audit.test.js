@@ -36,7 +36,10 @@ describe("AUDIT-002: API key masking", () => {
     originalEmit = process.emit;
     adapter = await createNodeSqliteAdapter(path.join(tempDir, "usage.sqlite"));
     process.emit = originalEmit;
-    for (const [name, definition] of Object.entries(TABLES)) adapter.exec(buildCreateTableSql(name, definition));
+    for (const [name, definition] of Object.entries(TABLES)) {
+      adapter.exec(buildCreateTableSql(name, definition));
+      for (const index of definition.indexes || []) adapter.exec(index);
+    }
     // Mock only the DB boundary, so no configured user DB can be opened.
     vi.doMock("../../src/lib/db/driver.js", () => ({ getAdapter: async () => adapter }));
     usage = await import("../../src/lib/db/repos/usageRepo.js");

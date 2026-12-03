@@ -6,8 +6,21 @@ import { getStatusVariant as getConnectionStatusVariant } from "@/shared/utils/c
 import PropTypes from "prop-types";
 import { Badge, Toggle } from "@/shared/components";
 import CooldownTimer from "./CooldownTimer";
+import { resetCodexCredits } from "./codexDashboard.js";
 
-export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst, isLast, onMoveUp, onMoveDown, onToggleActive, onUpdateProxy, onEdit, onDelete, oneByOneStatus = null }) {
+export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst, isLast, onMoveUp, onMoveDown, onToggleActive, onUpdateProxy, onEdit, onDelete, oneByOneStatus = null, showCodexCredits = false }) {
+  const [resettingCredit, setResettingCredit] = useState(false);
+  const [creditFeedback, setCreditFeedback] = useState("");
+  const consumeCredit = async () => {
+    if (resettingCredit || !window.confirm("Spend one Codex rate-limit reset credit for this connection?")) return;
+    setResettingCredit(true);
+    setCreditFeedback("");
+    try {
+      const result = await resetCodexCredits(connection.id);
+      setCreditFeedback(result.reset ? "Codex rate limit reset." : "No reset was confirmed.");
+    } catch (error) { setCreditFeedback(error.message); }
+    finally { setResettingCredit(false); }
+  };
   const [showProxyDropdown, setShowProxyDropdown] = useState(false);
   const [updatingProxy, setUpdatingProxy] = useState(false);
   const proxyDropdownRef = useRef(null);
@@ -106,8 +119,9 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
   const isOAuthConnection = rowAuthType === "oauth";
   const isCookieConnection = rowAuthType === "cookie";
   const isLeaseConnection = rowAuthType === "mcode-lease";
+  const isCodexAccessToken = showCodexCredits && rowAuthType === "access_token";
   const authIcon = isLeaseConnection ? "desktop_windows" : isCookieConnection ? "cookie" : isOAuthConnection ? "lock" : "key";
-  const authLabel = isLeaseConnection ? "Desktop Lease" : isOAuthConnection ? "OAuth" : isCookieConnection ? "Cookie" : "API Key";
+  const authLabel = isLeaseConnection ? "Desktop Lease" : isOAuthConnection ? "OAuth" : isCookieConnection ? "Cookie" : isCodexAccessToken ? "Access token" : "API Key";
   const displayName = connection.name?.trim()
     || connection.email?.trim()
     || connection.displayName?.trim()
@@ -286,6 +300,15 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
               )}
             </div>
           )}
+          {showCodexCredits && (
+            <div>
+              <button type="button" disabled={resettingCredit} onClick={consumeCredit} className="flex flex-col items-center rounded px-2 py-1 text-text-muted hover:bg-black/5 hover:text-primary">
+                <span className="material-symbols-outlined text-[18px]">restore</span>
+                <span className="text-[10px]">Reset credit</span>
+              </button>
+              {creditFeedback && <span role="status" className="text-xs">{creditFeedback}</span>}
+            </div>
+          )}
           <button onClick={onEdit} className="flex flex-col items-center rounded px-2 py-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5">
             <span className="material-symbols-outlined text-[18px]">edit</span>
             <span className="text-[10px] leading-tight">Edit</span>
@@ -327,6 +350,7 @@ ConnectionRow.propTypes = {
     isActive: PropTypes.bool,
   })),
   isOAuth: PropTypes.bool.isRequired,
+  showCodexCredits: PropTypes.bool,
   isFirst: PropTypes.bool.isRequired,
   isLast: PropTypes.bool.isRequired,
   onMoveUp: PropTypes.func.isRequired,

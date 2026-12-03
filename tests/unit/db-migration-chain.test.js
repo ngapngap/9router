@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 let tempDir;
@@ -60,6 +61,42 @@ describe("Schema migrations", () => {
     expect(JSON.parse(settings.data)).toEqual({ foo: "bar" });
   });
 
+  it.each(["0", "1"])("upgrades pre-attempt usage at migration version %s without reinterpreting equal legacy rows", async (version) => {
+    const { TABLES, buildCreateTableSql } = await import("@/lib/db/schema.js");
+    const oldColumns = { ...TABLES.usageHistory.columns };
+    delete oldColumns.attemptId;
+    fs.mkdirSync(path.join(tempDir, "db"));
+    const oldDb = new DatabaseSync(path.join(tempDir, "db", "data.sqlite"));
+    const timestamp = "2026-12-02T12:00:00";
+    try {
+      oldDb.exec(buildCreateTableSql("_meta", TABLES._meta));
+      oldDb.exec(buildCreateTableSql("usageHistory", { columns: oldColumns }));
+      oldDb.exec(`INSERT INTO _meta(key, value) VALUES ('backupSchemaVersion', '2'), ('totalRequestsLifetime', '2')`);
+      if (version !== "0") oldDb.prepare(`INSERT INTO _meta(key, value) VALUES ('schemaVersion', ?)`).run(version);
+      const insert = oldDb.prepare(`INSERT INTO usageHistory(timestamp, provider, model, promptTokens, completionTokens) VALUES(?, 'mock', 'model', 10, 2)`);
+      insert.run(timestamp);
+      insert.run(timestamp);
+    } finally {
+      oldDb.close();
+    }
+
+    const { getAdapter } = await import("@/lib/db/driver.js");
+    const { getUsageHistory, saveRequestUsage, flushUsageQueue } = await import("@/lib/db/repos/usageRepo.js");
+    const db = await getAdapter();
+    const entry = { attemptId: "new-attempt", timestamp, provider: "mock", model: "model", tokens: { prompt_tokens: 10, completion_tokens: 2 } };
+    const writes = [saveRequestUsage(entry), saveRequestUsage(entry)];
+    await flushUsageQueue();
+    await Promise.all(writes);
+
+    expect(db.all(`SELECT id, attemptId FROM usageHistory ORDER BY id`)).toEqual([
+      { id: 1, attemptId: null }, { id: 2, attemptId: null }, { id: 3, attemptId: "new-attempt" },
+    ]);
+    expect(db.get(`SELECT value FROM _meta WHERE key='totalRequestsLifetime'`).value).toBe("3");
+    const history = await getUsageHistory();
+    expect(history).toHaveLength(3);
+    for (const row of history) expect(row).not.toHaveProperty("attemptId");
+  });
+
   it("fresh DB + legacy db.json → imports data automatically", async () => {
     // Simulate user upgrading: place legacy JSON in DATA_DIR before first boot
     const legacy = {
@@ -81,6 +118,18 @@ describe("Schema migrations", () => {
 
     const aliases = db.all(`SELECT * FROM kv WHERE scope='modelAliases'`);
     expect(aliases).toHaveLength(1);
+  });
+
+  it("imports identical legacy JSON usage rows without inventing attempt IDs", async () => {
+    const historical = { timestamp: "2026-12-02T12:00:00", provider: "mock", model: "model", tokens: { prompt_tokens: 10, completion_tokens: 2 } };
+    fs.writeFileSync(path.join(tempDir, "usage.json"), JSON.stringify({ history: [historical, historical], totalRequestsLifetime: 2 }));
+    const { getAdapter } = await import("@/lib/db/driver.js");
+    const db = await getAdapter();
+    expect(db.all(`SELECT attemptId, promptTokens, completionTokens FROM usageHistory ORDER BY id`)).toEqual([
+      { attemptId: null, promptTokens: 10, completionTokens: 2 },
+      { attemptId: null, promptTokens: 10, completionTokens: 2 },
+    ]);
+    expect(db.get(`SELECT value FROM _meta WHERE key='totalRequestsLifetime'`).value).toBe("2");
   });
 
   it("auto-sync re-creates missing index when DB lacks it", async () => {

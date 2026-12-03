@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { createProviderConnection } from "@/models";
-import { getProviderNames, pollForToken, requestDeviceCode, validatePastedAutoClawToken } from "@/lib/oauth/providers";
+import { getProviderNames, generateAuthData, exchangeTokens, pollForToken, requestDeviceCode, validatePastedAutoClawToken } from "@/lib/oauth/providers";
 import { rememberDeviceSession, acquireDeviceSession, releaseDeviceSession } from "@/lib/oauth/deviceSessions";
 import { assertValidAwsRegion } from "@/lib/oauth/constants/oauth.js";
+
+import { getCodexAdminSession, rememberCodexPkce, consumeCodexCallback, CODEX_REDIRECT_URI, readCodexJson } from "@/lib/oauth/utils/server.js";
 
 const ALIASES = Object.freeze({ "kimi-coding": "kimi" });
 const canonical = (provider) => Object.hasOwn(ALIASES, provider) ? ALIASES[provider] : provider;
@@ -37,6 +39,13 @@ export async function GET(request, { params }) {
   if (action !== "authorize" && action !== "device-code") return error("Unknown OAuth action.");
   try {
     if (action === "authorize") {
+      if (provider === "codex") {
+        const owner = await getCodexAdminSession(request);
+        if (!owner) return error("Administrator session required.", 401);
+        const auth = await generateAuthData(provider, CODEX_REDIRECT_URI);
+        if (!rememberCodexPkce(owner, auth)) return error(UNAVAILABLE, 503);
+        return json({ authUrl: auth.authUrl, redirectUri: CODEX_REDIRECT_URI });
+      }
       if (provider !== "autoclaw") return error("Authorization URL flow is not supported for this provider.");
       return json({ method: "paste_token", instructions: "Paste the access token from the official AutoClaw client." });
     }
@@ -65,6 +74,22 @@ export async function POST(request, { params }) {
   const provider = canonical(requested);
   if (!getProviderNames().includes(provider)) return error("Unknown OAuth provider.");
   if (action !== "poll" && action !== "exchange") return error("Unknown OAuth action.");
+  if (provider === "codex" && action === "exchange") {
+    const owner = await getCodexAdminSession(request);
+    if (!owner) return error("Administrator session required.", 401);
+    const body = await readCodexJson(request, 16 * 1024);
+    const callback = consumeCodexCallback(owner, body?.callbackUrl);
+    if (!callback) return error("Invalid or expired sign-in. Please restart.");
+    try {
+      const tokens = await exchangeTokens(provider, callback.code, CODEX_REDIRECT_URI, callback.verifier);
+      const connection = await createProviderConnection({
+        provider, authType: "oauth", accessToken: tokens.accessToken, refreshToken: tokens.refreshToken,
+        idToken: tokens.idToken, expiresAt: expiresAt(tokens.expiresIn), lastRefreshAt: tokens.lastRefreshAt,
+        email: tokens.email, providerSpecificData: tokens.providerSpecificData, testStatus: "active",
+      });
+      return json({ success: true, connection: safeConnection(connection) });
+    } catch { return error(UNAVAILABLE, 502); }
+  }
   const body = await readBody(request);
   if (!body) return error();
   if (action === "exchange") {

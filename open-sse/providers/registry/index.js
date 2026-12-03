@@ -16,4 +16,6 @@ import p13 from "./openrouter.js";
 import p14 from "./workbuddy-ai.js";
 import p15 from "./workbuddy.js";
 
-export default [p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15];
+import codex from "./codex.js";
+
+export default [p0, p1, codex, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15];

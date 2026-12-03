@@ -19,7 +19,7 @@ function context(raw, sourceFormat = FORMATS.CLAUDE, contentType = "text/event-s
     providerResponse: new Response(raw, { headers: { "content-type": contentType } }),
     provider: "kiro", model: "test-model", sourceFormat, targetFormat: FORMATS.OPENAI,
     body: { model: "test-model", stream: false, messages: [] }, stream: false,
-    requestStartTime: Date.now(), connectionId: "test-connection",
+    requestStartTime: Date.now(), attemptId: "nonstream-attempt", connectionId: "test-connection",
     clientRawRequest: { endpoint: sourceFormat === FORMATS.CLAUDE ? "/v1/messages" : "/v1/chat/completions" },
     onRequestSuccess: vi.fn(), trackDone: vi.fn(), appendLog: vi.fn(),
     reqLogger: { logProviderResponse: vi.fn(), logConvertedResponse: vi.fn() },
@@ -99,7 +99,8 @@ describe("non-streaming SSE errors", () => {
     expect(ctx.onRequestSuccess).toHaveBeenCalledOnce();
     expect(ctx.appendLog).toHaveBeenCalledWith(expect.objectContaining({ status: "200 OK" }));
     expect(saveRequestDetail).toHaveBeenCalledOnce();
-    expect(saveRequestUsage).toHaveBeenCalledOnce();
+    expect(saveRequestUsage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attemptId: "nonstream-attempt" }));
+    expect(JSON.stringify(json)).not.toContain("nonstream-attempt");
   });
 
   it("retains the existing error for an unparseable SSE body", async () => {

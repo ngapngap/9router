@@ -66,7 +66,10 @@ beforeEach(async () => {
   originalEmit = process.emit;
   fixture.adapter = await createNodeSqliteAdapter(path.join(tempDir, "usage.sqlite"));
   process.emit = originalEmit;
-  for (const [name, definition] of Object.entries(TABLES)) fixture.adapter.exec(buildCreateTableSql(name, definition));
+  for (const [name, definition] of Object.entries(TABLES)) {
+    fixture.adapter.exec(buildCreateTableSql(name, definition));
+    for (const index of definition.indexes || []) fixture.adapter.exec(index);
+  }
   usage = await import("../../src/lib/db/repos/usageRepo.js");
   for (const [id, key, name] of [["a", KEY_A, "Team Alpha"], ["b", KEY_B, "Team Bravo"]]) {
     fixture.adapter.run("INSERT INTO apiKeys(id, key, name, createdAt) VALUES(?, ?, ?, ?)", [id, key, name, new Date(NOW - 86400000).toISOString()]);

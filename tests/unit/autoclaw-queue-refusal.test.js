@@ -64,15 +64,65 @@ describe("AutoClaw zwork_queue refusal behind HTTP 200", () => {
     expect(body.choices).toBeUndefined();
   });
 
-  it("marks the refusal so chatCore skips the token refresh and rotates the account", async () => {
-    vi.mocked(proxyAwareFetch).mockResolvedValue(sse(QUEUE_SSE));
+  it("replays the outstanding first read exactly once when it resolves just after the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      let upstream;
+      vi.mocked(proxyAwareFetch).mockResolvedValue(new Response(new ReadableStream({
+        start(controller) { upstream = controller; },
+      }), { headers: { "Content-Type": "text/event-stream" } }));
+      const execution = execute(new AutoClawExecutor());
+      await vi.advanceTimersByTimeAsync(10_000);
+      const { response } = await execution;
+      const collecting = response.text();
+      const encoder = new TextEncoder();
+      await vi.advanceTimersByTimeAsync(1);
+      const split = HEALTHY_SSE.indexOf("\n") + 1;
+      upstream.enqueue(encoder.encode(HEALTHY_SSE.slice(0, split)));
+      upstream.enqueue(encoder.encode(HEALTHY_SSE.slice(split)));
+      upstream.close();
+      expect(await collecting).toBe(HEALTHY_SSE);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
-    const executor = new AutoClawExecutor();
-    expect(executor.lastRefusalWasPaywall()).toBe(false);
-    const { response } = await execute(executor);
+  it("inspects only 16 KiB, replaying a UTF-8 code point across the cap and every suffix byte", async () => {
+    const encoder = new TextEncoder();
+    // 16,383 prefix bytes but far fewer UTF-16 code units: the next byte is half of a code point.
+    const prefix = ":" + "\u00e9".repeat(8191);
+    const overflow = encoder.encode(prefix + "\u00e9\n\n" + QUEUE_SSE);
+    const suffix = encoder.encode(HEALTHY_SSE);
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(overflow.subarray(0, 16383));
+        controller.enqueue(overflow.subarray(16383));
+        controller.enqueue(suffix);
+        controller.close();
+      },
+    });
+    vi.mocked(proxyAwareFetch).mockResolvedValue(new Response(body, {
+      headers: { "Content-Type": "text/event-stream" },
+    }));
+    const { response } = await execute(new AutoClawExecutor());
+    expect(response.status).toBe(200); // A marker wholly outside the inspection cap is not a refusal.
+    expect(await response.bytes()).toEqual(encoder.encode(prefix + "\u00e9\n\n" + QUEUE_SSE + HEALTHY_SSE));
+  });
 
-    expect(response.status).toBe(429);
-    expect(executor.lastRefusalWasPaywall()).toBe(true);
+  it("replays the prefix and surfaces a peek read failure instead of successful EOF", async () => {
+    const prefix = new TextEncoder().encode(": keep-alive\n\n");
+    const failure = new Error("mock upstream read failure");
+    let first = true;
+    vi.mocked(proxyAwareFetch).mockResolvedValue(new Response(new ReadableStream({
+      pull(controller) {
+        if (first) { first = false; controller.enqueue(prefix); }
+        else { controller.error(failure); }
+      },
+    }, { highWaterMark: 0 }), { headers: { "Content-Type": "text/event-stream" } }));
+    const { response } = await execute(new AutoClawExecutor());
+    const reader = response.body.getReader();
+    expect(await reader.read()).toEqual({ done: false, value: prefix });
+    await expect(reader.read()).rejects.toBe(failure);
   });
 
   it("leaves a healthy stream byte-identical and un-delayed", async () => {
@@ -83,15 +133,6 @@ describe("AutoClaw zwork_queue refusal behind HTTP 200", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/event-stream");
     expect(await response.text()).toBe(HEALTHY_SSE);
-  });
-
-  it("does not treat a normal completion as queued", async () => {
-    vi.mocked(proxyAwareFetch).mockResolvedValue(sse(HEALTHY_SSE));
-
-    const executor = new AutoClawExecutor();
-    await execute(executor);
-
-    expect(executor.lastRefusalWasPaywall()).toBe(false);
   });
 
   it("leaves a JSON 200 body (non-SSE) alone", async () => {
@@ -161,8 +202,6 @@ describe("AutoClaw zwork_queue refusal behind HTTP 200", () => {
     // execute() hands the 403 through untouched (the peek only reads 2xx SSE); chatCore's
     // parseUpstreamError is what turns it into a 429 via parseError.
     expect(response.status).toBe(403);
-    expect(executor.lastRefusalWasPaywall()).toBe(false); // the peek did not claim it
     expect(executor.parseError(response, body)?.status).toBe(429);
-    expect(executor.lastRefusalWasPaywall()).toBe(true); // parseError did
   });
 });

@@ -24,14 +24,14 @@ if (!global._statsEmitter) {
   global._statsEmitter = new EventEmitter();
   global._statsEmitter.setMaxListeners(50);
 }
-if (!global._pendingTimers) global._pendingTimers = {};
+if (!global._pendingAttempts) global._pendingAttempts = new Map();
 if (!global._recentRing) global._recentRing = { items: [], initialized: false };
 if (!global._connectionMapCache) global._connectionMapCache = { map: {}, ts: 0 };
 if (!global._statsEmitTimers) global._statsEmitTimers = { pending: null, update: null };
 
 const pendingRequests = global._pendingRequests;
 const lastErrorProvider = global._lastErrorProvider;
-const pendingTimers = global._pendingTimers;
+const pendingAttempts = global._pendingAttempts;
 const recentRing = global._recentRing;
 const connCache = global._connectionMapCache;
 const statsEmitTimers = global._statsEmitTimers;
@@ -152,47 +152,38 @@ async function calculateCost(provider, model, tokens) {
   }
 }
 
-export function trackPendingRequest(model, provider, connectionId, started, error = false) {
+function adjustPendingCounter(counts, key, delta) {
+  const count = (counts[key] || 0) + delta;
+  if (count > 0) counts[key] = count;
+  else delete counts[key];
+}
+
+export function trackPendingRequest(attemptId, model, provider, connectionId, started, error = false) {
+  if (!attemptId) return;
   const modelKey = provider ? `${model} (${provider})` : model;
-  const timerKey = `${connectionId}|${modelKey}`;
-
-  if (!pendingRequests.byModel[modelKey]) pendingRequests.byModel[modelKey] = 0;
-  pendingRequests.byModel[modelKey] = Math.max(0, pendingRequests.byModel[modelKey] + (started ? 1 : -1));
-  if (pendingRequests.byModel[modelKey] === 0) delete pendingRequests.byModel[modelKey];
-
-  if (connectionId) {
-    if (!pendingRequests.byAccount[connectionId]) pendingRequests.byAccount[connectionId] = {};
-    if (!pendingRequests.byAccount[connectionId][modelKey]) pendingRequests.byAccount[connectionId][modelKey] = 0;
-    pendingRequests.byAccount[connectionId][modelKey] = Math.max(0, pendingRequests.byAccount[connectionId][modelKey] + (started ? 1 : -1));
-    if (pendingRequests.byAccount[connectionId][modelKey] === 0) {
-      delete pendingRequests.byAccount[connectionId][modelKey];
-      if (Object.keys(pendingRequests.byAccount[connectionId]).length === 0) {
-        delete pendingRequests.byAccount[connectionId];
-      }
+  const active = pendingAttempts.get(attemptId);
+  if (started) {
+    if (active) return;
+    const timer = setTimeout(() => trackPendingRequest(attemptId, model, provider, connectionId, false), PENDING_TIMEOUT_MS);
+    timer.unref?.();
+    pendingAttempts.set(attemptId, { modelKey, connectionId, timer });
+  } else {
+    if (!active || active.modelKey !== modelKey || active.connectionId !== connectionId) return;
+    pendingAttempts.delete(attemptId);
+    clearTimeout(active.timer);
+    if (error && provider) {
+      lastErrorProvider.provider = provider.toLowerCase();
+      lastErrorProvider.ts = Date.now();
     }
   }
 
-  if (started) {
-    clearTimeout(pendingTimers[timerKey]);
-    pendingTimers[timerKey] = setTimeout(() => {
-      delete pendingTimers[timerKey];
-      if (pendingRequests.byModel[modelKey] > 0) pendingRequests.byModel[modelKey] = 0;
-      if (connectionId && pendingRequests.byAccount[connectionId]?.[modelKey] > 0) {
-        pendingRequests.byAccount[connectionId][modelKey] = 0;
-      }
-      scheduleStatsEvent("pending");
-    }, PENDING_TIMEOUT_MS);
-  } else {
-    clearTimeout(pendingTimers[timerKey]);
-    delete pendingTimers[timerKey];
+  const delta = started ? 1 : -1;
+  adjustPendingCounter(pendingRequests.byModel, modelKey, delta);
+  if (connectionId) {
+    const account = pendingRequests.byAccount[connectionId] ??= {};
+    adjustPendingCounter(account, modelKey, delta);
+    if (!Object.keys(account).length) delete pendingRequests.byAccount[connectionId];
   }
-
-  if (!started && error && provider) {
-    lastErrorProvider.provider = provider.toLowerCase();
-    lastErrorProvider.ts = Date.now();
-  }
-
-  // [PENDING] console line removed; lifecycle is visible via "▶" and "📊 done" lines
   scheduleStatsEvent("pending");
 }
 
@@ -241,79 +232,129 @@ export async function getActiveRequests() {
   return { activeRequests, recentRequests, errorProvider };
 }
 
-export async function saveRequestUsage(entry) {
-  try {
-    const db = await getAdapter();
+const MAX_USAGE_BATCH = 64;
+const USAGE_FLUSH_DELAY_MS = 10;
+// Next.js entry points can load separate module copies in the same Node process.
+const usageQueue = globalThis[Symbol.for("9router.usageQueue")] ??= {
+  pending: [], inFlight: null, timer: null,
+};
 
-    if (!entry.timestamp) entry.timestamp = new Date().toISOString();
-    entry.cost = await calculateCost(entry.provider, entry.model, entry.tokens);
+function insertUsageHistory(db, entry) {
+  const tokens = entry.tokens || {};
+  const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
+  const completionTokens = tokens.completion_tokens || tokens.output_tokens || 0;
 
-    const tokens = entry.tokens || {};
-    const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
-    const completionTokens = tokens.completion_tokens || tokens.output_tokens || 0;
+  // Without an identity, there is no safe way to tell a legacy write from a replay.
+  const attemptId = entry.attemptId || null;
+  const result = db.run(
+    `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta, attemptId)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(attemptId) WHERE attemptId IS NOT NULL DO NOTHING`,
+    [
+      entry.timestamp, entry.provider || null, entry.model || null,
+      entry.connectionId || null, entry.apiKey || null, entry.endpoint || null,
+      promptTokens, completionTokens, entry.cost || 0, entry.status || "ok",
+      stringifyJson(tokens), stringifyJson({}), attemptId,
+    ]
+  );
 
-    let inserted = false;
-
-    // All 3 writes (history insert, daily upsert, lifetime counter) in ONE transaction.
-    // better-sqlite3 is sync → no JS yield mid-transaction → no race in same process.
-    db.transaction(() => {
-      const existing = db.get(
-        `SELECT id, endpoint FROM usageHistory
-         WHERE timestamp = ?
-           AND COALESCE(provider, '') = COALESCE(?, '')
-           AND COALESCE(model, '') = COALESCE(?, '')
-           AND COALESCE(connectionId, '') = COALESCE(?, '')
-           AND COALESCE(apiKey, '') = COALESCE(?, '')
-           AND promptTokens = ?
-           AND completionTokens = ?
-         ORDER BY id DESC LIMIT 1`,
-        [
-          entry.timestamp, entry.provider || null, entry.model || null,
-          entry.connectionId || null, entry.apiKey || null,
-          promptTokens, completionTokens,
-        ]
-      );
-
-      if (existing) {
-        if (!existing.endpoint && entry.endpoint) {
-          db.run(`UPDATE usageHistory SET endpoint = ? WHERE id = ?`, [entry.endpoint, existing.id]);
-        }
-        return;
-      }
-
-      db.run(
-        `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          entry.timestamp, entry.provider || null, entry.model || null,
-          entry.connectionId || null, entry.apiKey || null, entry.endpoint || null,
-          promptTokens, completionTokens, entry.cost || 0, entry.status || "ok",
-          stringifyJson(tokens), stringifyJson({}),
-        ]
-      );
-
-      const dateKey = getLocalDateKey(entry.timestamp);
-      const row = db.get(`SELECT data FROM usageDaily WHERE dateKey = ?`, [dateKey]);
-      const day = row ? parseJson(row.data, {}) : {
-        requests: 0, promptTokens: 0, completionTokens: 0, cost: 0,
-        byProvider: {}, byModel: {}, byAccount: {}, byApiKey: {}, byEndpoint: {},
-      };
-      aggregateEntryToDay(day, entry);
-      db.run(`INSERT INTO usageDaily(dateKey, data) VALUES(?, ?) ON CONFLICT(dateKey) DO UPDATE SET data = excluded.data`, [dateKey, stringifyJson(day)]);
-
-      // Atomic counter increment in same transaction
-      const cur = db.get(`SELECT value FROM _meta WHERE key = 'totalRequestsLifetime'`);
-      const next = (cur ? parseInt(cur.value, 10) : 0) + 1;
-      db.run(`INSERT INTO _meta(key, value) VALUES('totalRequestsLifetime', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [String(next)]);
-      inserted = true;
-    });
-
-    if (inserted) {
-      pushToRing(entry);
-      scheduleStatsEvent("update", 250);
-    }
-  } catch (e) {
-    console.error("Failed to save usage stats:", e);
+  if (result.changes > 0) return true;
+  // Keep filling missing endpoint metadata on a replay, without counting it again.
+  if (entry.endpoint) {
+    db.run(`UPDATE usageHistory SET endpoint = ? WHERE attemptId = ? AND (endpoint IS NULL OR endpoint = '')`, [entry.endpoint, attemptId]);
   }
+  return false;
+}
+
+function commitUsageDate(db, dateKey, entries) {
+  return db.transaction(() => {
+    const inserted = entries.filter((entry) => insertUsageHistory(db, entry));
+    if (!inserted.length) return inserted;
+
+    const row = db.get(`SELECT data FROM usageDaily WHERE dateKey = ?`, [dateKey]);
+    const day = row ? parseJson(row.data, {}) : {};
+    for (const entry of inserted) aggregateEntryToDay(day, entry);
+    db.run(`INSERT INTO usageDaily(dateKey, data) VALUES(?, ?) ON CONFLICT(dateKey) DO UPDATE SET data = excluded.data`, [dateKey, stringifyJson(day)]);
+    db.run(`INSERT INTO _meta(key, value) VALUES('totalRequestsLifetime', ?) ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + excluded.value`, [String(inserted.length)]);
+    return inserted;
+  });
+}
+
+function scheduleUsageFlush() {
+  if (usageQueue.timer || usageQueue.inFlight || !usageQueue.pending.length) return;
+  usageQueue.timer = setTimeout(() => {
+    usageQueue.timer = null;
+    flushUsageBatch().catch(() => {}); // Failed writes are reported by the batch itself.
+  }, USAGE_FLUSH_DELAY_MS);
+}
+
+function flushUsageBatch() {
+  if (usageQueue.inFlight) return usageQueue.inFlight;
+  if (!usageQueue.pending.length) return Promise.resolve();
+  const batch = usageQueue.pending.splice(0, MAX_USAGE_BATCH);
+  usageQueue.inFlight = (async () => {
+    const groups = new Map();
+    const failures = [];
+    try {
+      const db = await getAdapter();
+      // Lookups may yield; no async work happens within the SQLite transaction.
+      await Promise.all(batch.map(async ({ entry }) => {
+        entry.cost = await calculateCost(entry.provider, entry.model, entry.tokens);
+      }));
+      for (const { entry } of batch) {
+        const dateKey = getLocalDateKey(entry.timestamp);
+        if (!groups.has(dateKey)) groups.set(dateKey, []);
+        groups.get(dateKey).push(entry);
+      }
+      for (const [dateKey, entries] of groups) {
+        try {
+          const inserted = commitUsageDate(db, dateKey, entries);
+          for (const entry of inserted) pushToRing(entry);
+          if (inserted.length) scheduleStatsEvent("update", 250);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      for (const { resolve } of batch) resolve();
+    }
+    if (failures.length) {
+      for (const error of failures) console.error("Failed to save usage stats:", error);
+      throw new AggregateError(failures, "One or more usage writes failed");
+    }
+  })().finally(() => {
+    usageQueue.inFlight = null;
+    scheduleUsageFlush();
+  });
+  return usageQueue.inFlight;
+}
+
+export async function flushUsageQueue() {
+  const failures = [];
+  while (usageQueue.inFlight || usageQueue.pending.length) {
+    if (usageQueue.timer) {
+      clearTimeout(usageQueue.timer);
+      usageQueue.timer = null;
+    }
+    try { await flushUsageBatch(); } catch (error) { failures.push(...error.errors); }
+  }
+  if (failures.length) throw new AggregateError(failures, "Usage queue drain failed");
+}
+
+export async function saveRequestUsage(entry) {
+  const queued = { ...entry, timestamp: entry.timestamp || new Date().toISOString(), tokens: { ...entry.tokens } };
+  return new Promise((resolve) => {
+    usageQueue.pending.push({ entry: queued, resolve });
+    if (usageQueue.pending.length >= MAX_USAGE_BATCH && !usageQueue.inFlight) {
+      clearTimeout(usageQueue.timer);
+      usageQueue.timer = null;
+      flushUsageBatch().catch(() => {});
+    } else {
+      scheduleUsageFlush();
+    }
+  });
 }
 
 export async function getUsageHistory(filter = {}) {

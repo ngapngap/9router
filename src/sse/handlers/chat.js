@@ -8,6 +8,7 @@ import {
   isValidApiKey,
 } from "../services/auth.js";
 import { getSettings } from "@/lib/localDb";
+import { ensureOutboundProxyInitialized } from "@/lib/network/initOutboundProxy";
 import { getModelInfo, getComboModels } from "../services/model.js";
 import { handleChatCore } from "open-sse/handlers/chatCore.js";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
@@ -107,6 +108,11 @@ export async function handleChat(request, clientRawRequest = null) {
   const bypassResponse = handleBypassRequest(body, modelStr, userAgent, !!settings.ccFilterNaming);
   if (bypassResponse) return bypassResponse.response || bypassResponse;
 
+  // The deferred startup task may not have loaded outbound policy yet.
+  if (!await ensureOutboundProxyInitialized()) {
+    return errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, "Outbound proxy policy unavailable");
+  }
+
   const requiredCapabilities = detectRequiredCapabilities(body);
 
   // Check if model is a combo (has multiple models with fallback)
@@ -175,13 +181,13 @@ export async function handleChat(request, clientRawRequest = null) {
     });
   }
 
-  return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, contextMarker ? `${modelStr.slice(modelStr.indexOf("/") + 1)}[${contextMarker}]` : null);
+  return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, contextMarker);
 }
 
 /**
  * Handle single model chat request
  */
-async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, requestedModel = null) {
+async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, contextMarker = null) {
   const modelInfo = await getModelInfo(modelStr);
 
   // If provider is null, this might be a combo name - check and handle
@@ -243,6 +249,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   }
 
   const { provider, model } = modelInfo;
+  const requestedModel = provider === "codex" && contextMarker ? `${model}[${contextMarker}]` : model;
 
   // Routing shown in the unified "▶" line (client model → provider/model)
 
@@ -256,7 +263,12 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   let lastHeaders = null;
 
   while (true) {
-    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { requestedModel: requestedModel || model });
+    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { requestedModel });
+
+    // An unresolved route cannot be used for refresh or an upstream attempt.
+    if (credentials?.proxyResolutionError) {
+      return errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, "Connection proxy policy unavailable");
+    }
 
     // All accounts unavailable
     if (!credentials || credentials.allRateLimited) {

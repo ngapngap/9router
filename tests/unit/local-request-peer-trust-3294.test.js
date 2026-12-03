@@ -34,6 +34,7 @@ vi.mock("@/lib/auth/dashboardSession", () => ({
 }));
 
 const { proxy } = await import("../../src/dashboardGuard.js");
+const { hasTrustedPeerHeaders } = await import("../../src/lib/auth/trustedPeer.js");
 const { getClientIp } = await import("../../src/lib/auth/loginLimiter.js");
 
 const PEER_TOKEN = "peer-token-fixture";
@@ -58,6 +59,27 @@ describe("peer header trust", () => {
     mocks.validateApiKey.mockResolvedValue(false);
     mocks.getConsistentMachineId.mockResolvedValue("cli-token");
     mocks.verifyDashboardAuthToken.mockResolvedValue(false);
+  });
+
+  it("accepts one exact peer token and rejects malformed, mismatched or duplicate values", () => {
+    const headers = new Headers();
+    const input = { headers };
+    assertPeer(false);
+    for (const candidate of ["", PEER_TOKEN.slice(1), `${PEER_TOKEN}x`, `x${PEER_TOKEN.slice(1)}`, `é${PEER_TOKEN.slice(1)}`]) {
+      headers.set("x-9r-peer-token", candidate);
+      assertPeer(false);
+    }
+    headers.set("x-9r-peer-token", PEER_TOKEN);
+    assertPeer(true);
+    headers.append("x-9r-peer-token", PEER_TOKEN);
+    assertPeer(false);
+    headers.set("x-9r-peer-token", PEER_TOKEN);
+    delete process.env.NINEROUTER_PEER_TOKEN;
+    assertPeer(false);
+
+    function assertPeer(expected) {
+      expect(hasTrustedPeerHeaders(input)).toBe(expected);
+    }
   });
 
   afterEach(() => {

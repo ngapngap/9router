@@ -2,6 +2,7 @@ import { PROVIDERS } from "../config/providers.js";
 import { REFRESH_LEAD_MS } from "../config/appConstants.js";
 import {
   refreshAccessToken,
+  refreshCodexToken,
   refreshCodebuddyToken,
   refreshCodebuddyIntlToken,
   refreshAutoClawToken,
@@ -13,6 +14,7 @@ import {
 // Re-export the refresh functions supported by the retained provider set.
 export {
   refreshAccessToken,
+  refreshCodexToken,
   refreshCodebuddyToken,
   refreshCodebuddyIntlToken,
   refreshAutoClawToken,
@@ -40,6 +42,7 @@ export function getRefreshLeadMs(provider) {
 
 // Retained OAuth providers with provider-specific refresh protocols.
 const REFRESH_HANDLERS = {
+  codex: (c, log, proxyOptions) => refreshCodexToken(c.refreshToken, log, proxyOptions),
   autoclaw: (c, log, proxyOptions) => refreshAutoClawToken(c.refreshToken, log, false, c.accessToken, proxyOptions),
   workbuddy: (c, log, proxyOptions) => refreshCodebuddyToken(c.refreshToken, log, "workbuddy", proxyOptions),
   "workbuddy-ai": (c, log, proxyOptions) => refreshCodebuddyIntlToken(c.refreshToken, log, "workbuddy-ai", proxyOptions),

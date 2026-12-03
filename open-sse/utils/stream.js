@@ -2,8 +2,8 @@ import { translateResponse, initState } from "../translator/index.js";
 import { FORMATS } from "../translator/formats.js";
 import { PROVIDERS } from "../config/providers.js";
 import { liftReasoningAliases } from "../translator/concerns/reasoning.js";
-import { trackPendingRequest, appendRequestLog } from "@/lib/usageDb.js";
-import { extractUsage, mergeUsage, hasValidUsage, estimateUsage, logUsage, addBufferToUsage, filterUsageForFormat, COLORS } from "./usageTracking.js";
+import { appendRequestLog } from "@/lib/usageDb.js";
+import { extractUsage, mergeUsage, hasValidUsage, estimateRawUsage, logUsage, addBufferToUsage, filterUsageForFormat, COLORS } from "./usageTracking.js";
 import { parseSSELine, hasValuableContent, fixInvalidId, formatSSE, ensureStreamToolCallIds, emitStreamErrorFrame } from "./streamHelpers.js";
 import { HTTP_STATUS, TRUNCATED_STREAM_MESSAGE } from "../config/runtimeConfig.js";
 import { restoreToolNames } from "./opencodeFingerprint.js";
@@ -30,6 +30,8 @@ const STREAM_MODE = {
 // that saw finish_reason without usage must not hold the client's terminal event
 // forever when the upstream stalls with no usage trailer and no [DONE].
 const PENDING_COMPLETION_FLUSH_MS = 3000;
+const STREAM_PREVIEW_LIMIT = 4096;
+const HEAD_CONTENT_FIELD = /"(content|tool_calls)":/;
 
 // SSE data-only unwrap: a synthesized close emitted by a translator at flush must be
 // recognized on the way OUT too, not only when it is parsed on the way in.
@@ -46,7 +48,13 @@ const dataPayload = (item) => {
 // True when the framed SSE output carries a real finish_reason (not `null`, the usual
 // "more deltas coming" placeholder). A synthesized close is exactly this shape too, so it
 // is only trusted AFTER the upstream itself was seen ending the turn.
-const outputAnnouncesFinish = (output) => {
+const outputAnnouncesFinish = (item, output) => {
+  // formatSSE emits [DONE] for this shape, irrespective of any attached choices.
+  if (item?.done) return false;
+  // A regular item is the data payload. Event wrappers can instead supply a
+  // non-object data payload; leave those on the existing framed-SSE fallback.
+  if (!(item?.event && item?.data)) return openAIChunkAnnouncesFinish(item);
+  if (typeof item.data === "object") return openAIChunkAnnouncesFinish(item.data);
   for (const line of String(output).split("\n")) {
     if (!line.startsWith("data:")) continue;
     let chunk;
@@ -170,8 +178,34 @@ export function createSSEStream(options = {}) {
     : null;
 
   let totalContentLength = 0;
+  // Keep speculative estimates out of the upstream usage accumulator. A later
+  // reported trailer must replace the estimate, not merge with it by field.
+  let estimatedUsage;
+  let estimatedAtContentLength;
+  const rawEstimate = (format) => {
+    if (estimatedAtContentLength !== totalContentLength) {
+      estimatedUsage = estimateRawUsage(body, totalContentLength, format);
+      estimatedAtContentLength = totalContentLength;
+    }
+    return estimatedUsage;
+  };
+  let hasAnswerContent = false;
   let accumulatedContent = "";
   let accumulatedThinking = "";
+  const observeText = (text, thinking = false) => {
+    if (typeof text !== "string" || text.length === 0) return;
+    totalContentLength += text.length;
+    if (thinking) {
+      if (accumulatedThinking.length < STREAM_PREVIEW_LIMIT) {
+        accumulatedThinking += text.slice(0, STREAM_PREVIEW_LIMIT - accumulatedThinking.length);
+      }
+    } else {
+      hasAnswerContent = true;
+      if (accumulatedContent.length < STREAM_PREVIEW_LIMIT) {
+        accumulatedContent += text.slice(0, STREAM_PREVIEW_LIMIT - accumulatedContent.length);
+      }
+    }
+  };
   let ttftAt = null;
   let sseLineCount = 0;
   let sseEmittedCount = 0;
@@ -232,7 +266,7 @@ export function createSSEStream(options = {}) {
   // sent: the translators close such a turn with a synthesized finish (stop / end_turn),
   // which would hand the client a complete-looking answer cut mid-sentence.
   const isTruncated = () => TRUNCATION_ERROR_FORMATS.has(sourceFormat)
-    && accumulatedContent.length > 0
+    && hasAnswerContent
     && !upstreamTerminalSeen
     && !clientCloseSeen
     && !relayedCloseSeen;
@@ -257,8 +291,7 @@ export function createSSEStream(options = {}) {
     let finalUsage = isPassthrough ? usage : state?.usage;
 
     if (!hasValidUsage(finalUsage) && totalContentLength > 0) {
-      finalUsage = estimateUsage(body, totalContentLength, isPassthrough ? FORMATS.OPENAI : sourceFormat);
-      if (isPassthrough) usage = finalUsage; else state.usage = finalUsage;
+      finalUsage = rawEstimate(isPassthrough ? FORMATS.OPENAI : sourceFormat);
     }
 
     if (hasValidUsage(finalUsage)) {
@@ -267,18 +300,18 @@ export function createSSEStream(options = {}) {
       appendRequestLog({ model, provider, connectionId, tokens: null, status: "200 OK" }).catch(() => { });
     }
 
+    if (onTruncated) {
+      // Reasoning/tool-only cuts do not render as partial answer text. Notify the
+      // completion summary first so it can report the actual truncation outcome.
+      const truncated = !upstreamTerminalSeen && hasAnswerContent;
+      try { onTruncated({ truncated, content: accumulatedContent }); } catch { /* best-effort */ }
+    }
+
     if (onStreamComplete) {
       onStreamComplete({
         content: accumulatedContent,
         thinking: accumulatedThinking
       }, finalUsage, ttftAt);
-    }
-
-    if (onTruncated) {
-      // Same rule as the error frame: the upstream never finished, but the client did get
-      // answer text. A reasoning-only cut is not reported (nothing was rendered as answer).
-      const truncated = !upstreamTerminalSeen && accumulatedContent.length > 0;
-      try { onTruncated({ truncated, content: accumulatedContent }); } catch { /* best-effort */ }
     }
   };
 
@@ -322,6 +355,7 @@ export function createSSEStream(options = {}) {
   };
   const HEAD_DELAYED_CHUNK_MS = 2500;
   const headBuffer = [];
+  let headHasContentField = false;
   let headTimer = null;
   const encoderHeadOutput = () => {
     if (!headBuffer.length) return "";
@@ -343,7 +377,7 @@ export function createSSEStream(options = {}) {
   // waiting for the close would hand the client a lone [DONE].
   const releaseHeadIfAnswered = (controller) => {
     if (released || !holdUntilCommit() || !headBuffer.length) return;
-    if (!headBuffer.join("\n").match(/"(content|tool_calls)":/)) return;
+    if (!headHasContentField) return;
     releaseHead(controller);
   };
 
@@ -405,6 +439,9 @@ export function createSSEStream(options = {}) {
     if (!released && holdUntilCommit()) {
       if (!commit) {
         headBuffer.push(output);
+        // Preserve the previous serialized-field check, but scan each frame
+        // once instead of rebuilding and scanning the whole buffered prefix.
+        headHasContentField ||= HEAD_CONTENT_FIELD.test(output);
         armHeadTimer(controller);
         releaseHeadIfAnswered(controller);
         return true;
@@ -615,16 +652,8 @@ export function createSSEStream(options = {}) {
               }
 
               const delta = parsed.choices?.[0]?.delta;
-              const content = delta?.content;
-              const reasoning = delta?.reasoning_content;
-              if (content && typeof content === "string") {
-                totalContentLength += content.length;
-                accumulatedContent += content;
-              }
-              if (reasoning && typeof reasoning === "string") {
-                totalContentLength += reasoning.length;
-                accumulatedThinking += reasoning;
-              }
+              observeText(delta?.content);
+              observeText(delta?.reasoning_content, true);
 
               const extracted = extractUsage(parsed);
               if (extracted) {
@@ -641,15 +670,9 @@ export function createSSEStream(options = {}) {
               if (responsesTerminal) openAIResponsesTerminalSeen = true;
 
               const isFinishChunk = parsed.choices?.[0]?.finish_reason;
-              if (isFinishChunk && !hasValidUsage(parsed.usage)) {
-                const estimated = estimateUsage(body, totalContentLength, FORMATS.OPENAI);
-                parsed.usage = filterUsageForFormat(estimated, FORMATS.OPENAI);
-                output = `data: ${JSON.stringify(parsed)}\n`;
-                usage = estimated;
-                injectedUsage = true;
-              } else if (isFinishChunk && usage) {
-                const buffered = addBufferToUsage(usage);
-                parsed.usage = filterUsageForFormat(buffered, FORMATS.OPENAI);
+              if (isFinishChunk) {
+                const rawUsage = hasValidUsage(usage) ? usage : rawEstimate(FORMATS.OPENAI);
+                parsed.usage = filterUsageForFormat(addBufferToUsage(rawUsage), FORMATS.OPENAI);
                 output = `data: ${JSON.stringify(parsed)}\n`;
                 injectedUsage = true;
               } else if (idFixed || fieldsInjected || toolCallIdFixed || toolNameRestored) {
@@ -754,41 +777,14 @@ export function createSSEStream(options = {}) {
           return;
         }
 
-        // Claude format - content
-        if (parsed.delta?.text) {
-          totalContentLength += parsed.delta.text.length;
-          accumulatedContent += parsed.delta.text;
-        }
-        // Claude format - thinking
-        if (parsed.delta?.thinking) {
-          totalContentLength += parsed.delta.thinking.length;
-          accumulatedThinking += parsed.delta.thinking;
-        }
-        
-        // OpenAI format - content
-        if (parsed.choices?.[0]?.delta?.content) {
-          totalContentLength += parsed.choices[0].delta.content.length;
-          accumulatedContent += parsed.choices[0].delta.content;
-        }
-        // OpenAI format - reasoning
-        if (parsed.choices?.[0]?.delta?.reasoning_content) {
-          totalContentLength += parsed.choices[0].delta.reasoning_content.length;
-          accumulatedThinking += parsed.choices[0].delta.reasoning_content;
-        }
-        
-        // Gemini format
-        if (parsed.candidates?.[0]?.content?.parts) {
-          for (const part of parsed.candidates[0].content.parts) {
-            if (part.text && typeof part.text === "string") {
-              totalContentLength += part.text.length;
-              // Check if this is thinking content
-              if (part.thought === true) {
-                accumulatedThinking += part.text;
-              } else {
-                accumulatedContent += part.text;
-              }
-            }
-          }
+        // Keep the usage length independent from the bounded diagnostic preview.
+        observeText(parsed.delta?.text);
+        observeText(parsed.delta?.thinking, true);
+        observeText(parsed.choices?.[0]?.delta?.content);
+        observeText(parsed.choices?.[0]?.delta?.reasoning_content, true);
+        const parts = parsed.candidates?.[0]?.content?.parts;
+        if (Array.isArray(parts)) {
+          for (const part of parts) observeText(part?.text, part?.thought === true);
         }
 
         // Extract usage
@@ -834,16 +830,13 @@ export function createSSEStream(options = {}) {
               continue; // Skip this empty chunk
             }
 
-            // Inject estimated usage if finish chunk has no valid usage
+            // Only the client's finish frame gets the compatibility buffer.
             const isFinishChunk = item.type === "message_delta" || item.choices?.[0]?.finish_reason;
-            if (state.finishReason && isFinishChunk && !hasValidUsage(item.usage) && totalContentLength > 0) {
-              const estimated = estimateUsage(body, totalContentLength, sourceFormat);
-              item.usage = filterUsageForFormat(estimated, sourceFormat); // Filter + already has buffer
-              state.usage = estimated;
-            } else if (state.finishReason && isFinishChunk && state.usage) {
-              // Add buffer and filter usage for client (but keep original in state.usage for logging)
-              const buffered = addBufferToUsage(state.usage);
-              item.usage = filterUsageForFormat(buffered, sourceFormat);
+            if (state.finishReason && isFinishChunk) {
+              const rawUsage = hasValidUsage(state.usage) ? state.usage
+                : hasValidUsage(item.usage) ? item.usage
+                  : totalContentLength > 0 ? rawEstimate(sourceFormat) : state.usage;
+              if (rawUsage) item.usage = filterUsageForFormat(addBufferToUsage(rawUsage), sourceFormat);
             }
 
             const output = formatSSE(item, sourceFormat);
@@ -852,7 +845,7 @@ export function createSSEStream(options = {}) {
             // turn already (or the same translation path is set to close the turn without
             // the upstream ever ending it, having consumed the upstream's own close — see
             // classifyStreamTerminal's `synthetic`): the flush must not read as truncation.
-            if (truncationFormat && (outputAnnouncesFinish(output) || state.finishReason)) {
+            if (truncationFormat && (state.finishReason || outputAnnouncesFinish(item, output))) {
               translatorClosed = true;
               clientCloseSeen = true;
             }
@@ -884,7 +877,6 @@ export function createSSEStream(options = {}) {
       activeController = controller;
       const evtSummary = Object.entries(eventTypeCounts).map(([k, v]) => `${k}=${v}`).join(",") || "none";
       dbg("SSE", `flush | provider=${provider} | model=${model} | recvLines=${sseLineCount} | emitted=${sseEmittedCount} | events=[${evtSummary}]`);
-      trackPendingRequest(model, provider, connectionId, false);
       try {
         const remaining = decoder.decode();
         if (remaining) buffer += remaining;
@@ -965,7 +957,7 @@ export function createSSEStream(options = {}) {
                 // only counts on the way OUT (`translatorClosed`), never as a close the
                 // UPSTREAM sent — the flush never closes for it, so upstreamTerminalSeen
                 // has to stay false and let flush() send the [DONE] the relay still owes.
-                if (mode === STREAM_MODE.PASSTHROUGH && outputAnnouncesFinish(output)) translatorClosed = true;
+                if (mode === STREAM_MODE.PASSTHROUGH && outputAnnouncesFinish(item, output)) translatorClosed = true;
                 controller.enqueue(sharedEncoder.encode(output));
               }
             }
