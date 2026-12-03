@@ -92,3 +92,17 @@ Source candidate `f7bddc8682d05b055b0989bc150e81a7f1d360d0` contains exactly one
 | Container A/B and digest rollback | **NOT RUN:** no installed container runtime was found in the available Windows or WSL environment. The planned temporary `20129:20128` mapping and immutable digest/config rollback still need a sanctioned container host. |
 
 Before re-running #69, preserve the exact forced-stream assertion while updating it for regular Codex, fix usage dedup so distinct attempts with identical usage are both recorded and a replay counts only once, then repeat equal-token smoke and the independent suite/build. The raw Node adapter remains off. Source switchback is not an image rollback.
+
+## Gate Live-Upstream #73 — PASS with passive queue watch (2026-12-03)
+
+Ran on isolated instance `9router-gate69` (port 20139, own DATA_DIR) from candidate `b2cc4531`, one account copied read-only from the production pool; no production instance touched.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Fingerprint 406 | **PASS after fix** | First run caught **15/35 real 406s** (Cursor identity opener missed by slim: 6 FLAGGED rules forked away). Fix `b2cc4531` syncs all 6 rules byte-identical to master. Same corpus re-run: **35/35 OK, 0×406**; the same prompt on master 0.5.124 = 200 |
+| Token refresh (real) | **PASS** | Simulated expiry on the test copy (expiresAt −5min): `[401] Invalid token` → proactive refresh → persisted → new expiry +24h (`lastRefreshAt=2026-12-03T12:08:24Z`) → next request 200 |
+| Queue 810003 (real) | **Passive watch** (owner decision) | 12- and 20-way concurrent ~630KB bursts: all 200 (4.2–11.7s) — vendor-side saturation not reproducible on demand; queue handling itself verified by the #69 mock suite (810003 → account lock cascade). Monitor on production traffic |
+
+Err% after fix: 0 errors across 35-request corpus and 32-request burst waves. Usage integrity under live load: 124/124 rows, distinct attemptIds. TTFT short ~0.6–1.1s; 600KB sessions TTFT 4.5–9.7s (comparable to master on the same account).
+
+Follow-ups: real queue 810003 to be observed under natural pool saturation on production.
