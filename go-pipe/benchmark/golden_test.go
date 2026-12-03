@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"mime"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,21 +24,28 @@ type goldenFile struct {
 }
 
 type goldenFixture struct {
-	ID          string            `json:"id"`
-	Route       string            `json:"route"`
-	Tools       []string          `json:"customToolNames"`
-	Aliases     map[string]string `json:"toolNameMap"`
-	LiftAliases bool              `json:"liftReasoningAliases"`
-	Request     goldenFile        `json:"request"`
-	Upstream    goldenFile        `json:"upstream"`
-	Chunks      goldenFile        `json:"chunks"`
+	ID             string            `json:"id"`
+	Route          string            `json:"route"`
+	ExpectedStatus int               `json:"expectedStatus"`
+	Comparison     string            `json:"comparison"`
+	Origin         string            `json:"origin"`
+	Purpose        string            `json:"purpose"`
+	Tools          []string          `json:"customToolNames"`
+	Aliases        map[string]string `json:"toolNameMap"`
+	LiftAliases    bool              `json:"liftReasoningAliases"`
+	Request        goldenFile        `json:"request"`
+	Upstream       goldenFile        `json:"upstream"`
+	Chunks         goldenFile        `json:"chunks"`
 }
 
 type goldenCase struct {
-	CaseID   string         `json:"caseId"`
-	Status   int            `json:"status"`
-	Wire     goldenFile     `json:"wire"`
-	RawUsage map[string]any `json:"rawUsage"`
+	CaseID      string         `json:"caseId"`
+	Status      int            `json:"status"`
+	Wire        goldenFile     `json:"wire"`
+	RawUsage    map[string]any `json:"rawUsage"`
+	Truncations []*bool        `json:"truncations"`
+	ContentType string         `json:"contentType"`
+	Comparison  string         `json:"comparison"`
 }
 
 type goldenFrame struct {
@@ -47,22 +55,46 @@ type goldenFrame struct {
 
 func goldenRead(t *testing.T, root, name string) []byte {
 	t.Helper()
-	if name == "" || name == "." || name == ".." || filepath.Base(name) != name || filepath.IsAbs(name) {
-		t.Fatalf("invalid golden filename %q", name)
+	const maxArtifact = 16 << 20
+	if !goldenArtifactPattern.MatchString(name) || filepath.Base(name) != name || !filepath.IsAbs(root) || strings.HasPrefix(root, `\\`) || strings.HasPrefix(root, `//`) {
+		t.Fatal("parity inputs require absolute local directories and plain artifact filenames")
 	}
-	buf, err := os.ReadFile(filepath.Join(root, name))
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil || strings.HasPrefix(root, `\\`) || strings.HasPrefix(root, `//`) {
+		t.Fatal("cannot resolve local parity input directory")
+	}
+	file := filepath.Join(root, name)
+	info, err := os.Lstat(file)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxArtifact {
+		t.Fatalf("invalid local parity artifact %q", name)
+	}
+	f, err := os.Open(file)
 	if err != nil {
 		t.Fatal(err)
+	}
+	defer f.Close()
+	buf, err := io.ReadAll(io.LimitReader(f, maxArtifact+1))
+	if err != nil || len(buf) > maxArtifact {
+		t.Fatalf("could not read bounded parity artifact %q", name)
 	}
 	return buf
 }
 
+func goldenPinned(t *testing.T, root, name, pin string) []byte {
+	t.Helper()
+	b := goldenRead(t, root, name)
+	sum := sha256.Sum256(b)
+	if !isHexPin(pin, 32) || hex.EncodeToString(sum[:]) != pin {
+		t.Fatalf("SHA-256 mismatch: %q", name)
+	}
+	return b
+}
+
 func goldenHashed(t *testing.T, root string, desc goldenFile) []byte {
 	t.Helper()
-	b := goldenRead(t, root, desc.File)
-	sum := sha256.Sum256(b)
-	if len(b) != desc.Bytes || !strings.EqualFold(hex.EncodeToString(sum[:]), desc.SHA256) {
-		t.Fatalf("fixture digest/length mismatch: %q", desc.File)
+	b := goldenPinned(t, root, desc.File, desc.SHA256)
+	if len(b) != desc.Bytes || desc.Bytes <= 0 {
+		t.Fatalf("byte length mismatch: %q", desc.File)
 	}
 	return b
 }
@@ -111,34 +143,43 @@ func semanticFrames(t *testing.T, b []byte) []goldenFrame {
 // supplied, pre-captured set tied to fixtures by SHA-256. The operator verifies
 // the Node capture source and GĐ0a prerequisites before providing paths.
 func TestCapturedNodeGoldenParity(t *testing.T) {
-	fixtures, goldens := os.Getenv("PIPE_FIXTURES_DIR"), os.Getenv("PIPE_GOLDENS_DIR")
-	if fixtures == "" && goldens == "" {
-		t.Skip("set PIPE_FIXTURES_DIR and PIPE_GOLDENS_DIR for approved Node golden parity")
-	}
-	if fixtures == "" || goldens == "" {
-		t.Fatal("both fixture and golden directories are required")
-	}
+	p := parityEnvironment(t)
+	fixtures, goldens := p.fixtures, p.goldens
 	var manifest struct {
 		SchemaVersion int             `json:"schemaVersion"`
 		Cases         []goldenFixture `json:"cases"`
 	}
 	var capture struct {
-		SchemaVersion int          `json:"schemaVersion"`
-		FixtureSHA    string       `json:"fixtureManifestSha256"`
-		Clock         int64        `json:"captureClockMs"`
-		Cases         []goldenCase `json:"cases"`
+		SchemaVersion int              `json:"schemaVersion"`
+		FixtureSHA    string           `json:"fixtureManifestSha256"`
+		Clock         int64            `json:"captureClockMs"`
+		Cases         []goldenCase     `json:"cases"`
+		SourceRef     string           `json:"sourceRef"`
+		NodeVersion   string           `json:"nodeVersion"`
+		Scope         string           `json:"scope"`
+		Regressions   oracleRegression `json:"regressions"`
 	}
-	mf := goldenRead(t, fixtures, "manifest.json")
-	goldenJSON(t, mf, &manifest)
-	goldenJSON(t, goldenRead(t, goldens, "goldens.json"), &capture)
-	sum := sha256.Sum256(mf)
-	if manifest.SchemaVersion != 1 || capture.SchemaVersion != 1 || !strings.EqualFold(hex.EncodeToString(sum[:]), capture.FixtureSHA) || capture.Clock <= 0 || len(manifest.Cases) == 0 || len(capture.Cases) != len(manifest.Cases) {
-		t.Fatal("golden capture does not match replay set")
+	goldenJSON(t, goldenPinned(t, fixtures, "manifest.json", p.fixturesSHA), &manifest)
+	goldenJSON(t, goldenPinned(t, goldens, "goldens.json", p.goldensSHA), &capture)
+	if manifest.SchemaVersion != 1 || capture.SchemaVersion != 1 || capture.FixtureSHA != p.fixturesSHA || capture.Clock != 1_796_200_000_000 || capture.SourceRef != p.oracle || capture.Scope != oracleScope || !strings.HasPrefix(capture.NodeVersion, "v") || len(manifest.Cases) == 0 || len(capture.Cases) != len(manifest.Cases) {
+		t.Fatal("golden capture does not match the pinned Node replay set")
 	}
+	verifyOracleRegressions(t, p, capture.Regressions)
+	t.Logf("PIPE_GOLDEN_BIND oracleRef=%s fixturesSha256=%s goldensSha256=%s regressionReceiptSha256=%s integrationRef=%s", p.oracle, p.fixturesSHA, p.goldensSHA, p.receiptSHA, p.integration)
 	byID := map[string]goldenFixture{}
 	for _, f := range manifest.Cases {
-		if f.ID == "" || byID[f.ID].ID != "" {
-			t.Fatalf("duplicate or missing fixture id %q", f.ID)
+		if !goldenCasePattern.MatchString(f.ID) || byID[f.ID].ID != "" {
+			t.Fatal("duplicate or malformed fixture ID")
+		}
+		if f.Route != RouteAutoClaw && f.Route != RouteResponses || f.ExpectedStatus != 200 && f.ExpectedStatus != 429 {
+			t.Fatalf("invalid fixture route/status: %s", f.ID)
+		}
+		if f.ID == "autoclaw-duplicate-done-edge" {
+			if f.Comparison != "spec-single-done" || f.Purpose != "edge" || f.Origin != "synthetic" || f.Route != RouteAutoClaw || f.ExpectedStatus != 200 {
+				t.Fatal("invalid duplicate-DONE witness profile")
+			}
+		} else if f.Comparison != "" {
+			t.Fatal("unsupported fixture comparison mode")
 		}
 		byID[f.ID] = f
 	}
@@ -148,6 +189,20 @@ func TestCapturedNodeGoldenParity(t *testing.T) {
 			t.Fatalf("missing or duplicated fixture %q", g.CaseID)
 		}
 		delete(byID, g.CaseID)
+		if g.Status != fixture.ExpectedStatus || g.Comparison != fixture.Comparison {
+			t.Fatalf("oracle record does not match fixture contract: %s", g.CaseID)
+		}
+		media, err := mime.ParseMediaType(g.ContentType)
+		if err != nil {
+			t.Fatalf("invalid oracle content type: %s", g.CaseID)
+		}
+		if g.Status == 429 {
+			if media != "application/json" || g.Truncations == nil || len(g.Truncations) != 0 || g.RawUsage != nil {
+				t.Fatalf("invalid queue oracle record: %s", g.CaseID)
+			}
+		} else if media != "text/event-stream" || len(g.Truncations) != 1 || g.Truncations[0] == nil {
+			t.Fatalf("missing streaming oracle metadata: %s", g.CaseID)
+		}
 		t.Run(g.CaseID, func(t *testing.T) {
 			upstream := goldenHashed(t, fixtures, fixture.Upstream)
 			request := goldenHashed(t, fixtures, fixture.Request)
@@ -201,7 +256,26 @@ func TestCapturedNodeGoldenParity(t *testing.T) {
 				if g.Status != 200 || stats.Queue != nil {
 					t.Fatalf("unexpected status: %d %+v", g.Status, stats.Queue)
 				}
+				if stats.Truncated != *g.Truncations[0] {
+					t.Fatal("truncation callback mismatch")
+				}
 				got, want := semanticFrames(t, output.Bytes()), semanticFrames(t, wantWire)
+				if fixture.Comparison == "spec-single-done" {
+					// Assert the known difference without reporting an exact parity
+					// success. Both sentinels must be real and consecutive at EOF;
+					// all other frames remain subject to the strict comparison.
+					doneFrame := goldenFrame{Data: "[DONE]"}
+					if len(want) < 2 || want[len(want)-2] != doneFrame || want[len(want)-1] != doneFrame || len(got) < 1 || got[len(got)-1] != doneFrame {
+						t.Fatal("duplicate-DONE discrepancy not observed")
+					}
+					for _, f := range want[:len(want)-2] {
+						if f == doneFrame {
+							t.Fatal("unexpected additional Node sentinel")
+						}
+					}
+					want = want[:len(want)-1]
+					t.Log("documented spec-conformance witness; not exact Node parity")
+				}
 				if len(got) != len(want) {
 					t.Fatalf("frames got %d, want %d", len(got), len(want))
 				}

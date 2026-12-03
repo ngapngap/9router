@@ -155,7 +155,6 @@ func run(ctx context.Context, src io.ReadCloser, dst io.Writer, opts Options, wi
 	defer func() {
 		stats.RawUsage = s.raw
 		if !validUsage(stats.RawUsage) {
-			stats.RawUsage = nil
 			if s.seenOutput > 0 {
 				stats.RawUsage = estimateUsage(s.requestUnits(), s.seenOutput)
 				stats.UsageSource = "estimated"
@@ -255,17 +254,17 @@ func earliest(ds ...time.Time) time.Time {
 }
 
 type stream struct {
-	opts                                                             Options
-	windows                                                          clocks
-	stats                                                            *Stats
-	out                                                              output
-	normalize                                                        *normalizer
-	responses                                                        *responses
-	raw                                                              map[string]any
-	seenOutput                                                       int
-	answered, upstreamFinish, firstContent, released, flushSeparator bool
-	head                                                             []byte
-	headDeadline, completionDeadline                                 time.Time
+	opts                                                                                          Options
+	windows                                                                                       clocks
+	stats                                                                                         *Stats
+	out                                                                                           output
+	normalize                                                                                     *normalizer
+	responses                                                                                     *responses
+	raw                                                                                           map[string]any
+	seenOutput                                                                                    int
+	answered, upstreamFinish, firstContent, released, flushSeparator, doneSent, skipDoneSeparator bool
+	head                                                                                          []byte
+	headDeadline, completionDeadline                                                              time.Time
 }
 
 func (s *stream) requestUnits() int {
@@ -279,6 +278,12 @@ func (s *stream) line(line string, unterminated bool) (bool, error) {
 	// TextDecoder streaming reassembles UTF-8 before processing complete lines.
 	line = strings.ToValidUTF8(line, "\ufffd")
 	trimmed := strings.TrimSpace(line)
+	if s.skipDoneSeparator {
+		s.skipDoneSeparator = false
+		if trimmed == "" {
+			return false, nil
+		}
+	}
 	if !strings.HasPrefix(trimmed, "data:") {
 		if s.responses != nil {
 			return false, nil
@@ -289,7 +294,15 @@ func (s *stream) line(line string, unterminated bool) (bool, error) {
 	}
 	payload := strings.TrimSpace(trimmed[5:])
 	if payload == "[DONE]" {
-		return true, s.finish("done")
+		s.upstreamFinish = true
+		if s.responses != nil {
+			return true, s.finish("done")
+		}
+		// Node's same-format lane keeps reading until EOF, including any
+		// post-sentinel reported usage. Forward the first sentinel only.
+		s.skipDoneSeparator = true
+		s.flushSeparator = false
+		return false, s.sendDone()
 	}
 	var chunk map[string]any
 	if json.Unmarshal([]byte(payload), &chunk) != nil || chunk == nil {
@@ -339,16 +352,19 @@ func (s *stream) line(line string, unterminated bool) (bool, error) {
 		s.flushSeparator = immediate
 		return false, s.out.frame([]byte(line), immediate)
 	}
-	if chunk["done"] == true {
+	if normalizeTruthy(chunk["done"]) {
+		s.upstreamFinish = true
 		return true, s.finish("done")
 	}
 	s.observe(choice)
+	if genuineChatFinish(chunk) {
+		s.upstreamFinish = true
+	}
 	s.raw = accumulateChatUsage(s.raw, chunk)
 	if e := s.responses.chunk([]byte(payload), s.emit); e != nil {
 		return false, e
 	}
 	if finish {
-		s.upstreamFinish = true
 		if e := s.releaseHead(); e != nil {
 			return false, e
 		}
@@ -359,6 +375,26 @@ func (s *stream) line(line string, unterminated bool) (bool, error) {
 		s.completionDeadline = time.Now().Add(s.windows.completion)
 	}
 	return false, nil
+}
+
+// A bare translate-mode finish_reason is not proof that the upstream stream
+// closed; the callback uses the genuine upstream terminal, not the synthetic
+// completion subsequently sent on the wire.
+func genuineChatFinish(chunk map[string]any) bool {
+	choices := items(chunk["choices"])
+	if len(choices) == 0 {
+		return false
+	}
+	body := false
+	for _, v := range choices {
+		choice := object(v)
+		if !normalizeTruthy(choice["finish_reason"]) {
+			return false
+		}
+		delta := object(choice["delta"])
+		body = body || text(delta["content"]) != "" || text(delta["reasoning_content"]) != "" || len(items(delta["tool_calls"])) > 0
+	}
+	return body
 }
 
 func (s *stream) observe(choice map[string]any) {
@@ -438,6 +474,7 @@ func (s *stream) finish(cause string) error {
 		if e := s.releaseHead(); e != nil {
 			return e
 		}
+		s.stats.Truncated = s.answered && !s.upstreamFinish
 	} else if cause == "eof" && s.answered && !s.upstreamFinish {
 		s.stats.Truncated = true
 		if e := s.wireError("bad_gateway", "upstream stream ended before the response completed"); e != nil {
@@ -445,10 +482,21 @@ func (s *stream) finish(cause string) error {
 		}
 		cause = "truncated"
 	}
-	if e := s.out.frame([]byte(done), true); e != nil {
+	if e := s.sendDone(); e != nil {
 		return e
 	}
 	s.stats.Terminal = cause
+	return nil
+}
+
+func (s *stream) sendDone() error {
+	if s.doneSent {
+		return s.out.flush()
+	}
+	if e := s.out.frame([]byte(done), true); e != nil {
+		return e
+	}
+	s.doneSent = true
 	return nil
 }
 
@@ -467,7 +515,7 @@ func (s *stream) abort() error {
 	if e := s.wireError("gateway_timeout", "upstream connection lost"); e != nil {
 		return e
 	}
-	if e := s.out.frame([]byte(done), true); e != nil {
+	if e := s.sendDone(); e != nil {
 		return e
 	}
 	s.stats.Terminal = "upstream_error"

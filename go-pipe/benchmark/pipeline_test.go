@@ -104,6 +104,14 @@ func TestChatUsageRawVsPaddedWire(t *testing.T) {
 	}
 }
 
+func TestChatSentinelDoesNotHideLateUsageOrRepeat(t *testing.T) {
+	var out bytes.Buffer
+	stats, err := Run(context.Background(), io.NopCloser(strings.NewReader(rawContent+rawStop+done+rawUsage+done)), &out, Options{Route: RouteAutoClaw, Coalesce: MaxCoalesce})
+	if err != nil || stats.Truncated || stats.UsageSource != "reported" || stats.RawUsage["completion_tokens"] != float64(8) || strings.Count(out.String(), done) != 1 || !strings.Contains(out.String(), done+rawUsage) {
+		t.Fatalf("post-sentinel usage/dedup: %+v %v %q", stats, err, out.String())
+	}
+}
+
 func TestChatTruncationAndTranslatedEOFAreDistinct(t *testing.T) {
 	for _, tc := range []struct{ route, terminal, want string }{
 		{RouteAutoClaw, "truncated", `"code":"bad_gateway"`},
@@ -111,7 +119,7 @@ func TestChatTruncationAndTranslatedEOFAreDistinct(t *testing.T) {
 	} {
 		var out bytes.Buffer
 		stats, e := Run(context.Background(), io.NopCloser(strings.NewReader(rawContent)), &out, Options{Route: tc.route})
-		if e != nil || stats.Terminal != tc.terminal || !strings.Contains(out.String(), tc.want) || strings.Count(out.String(), done) != 1 {
+		if e != nil || stats.Terminal != tc.terminal || !stats.Truncated || !strings.Contains(out.String(), tc.want) || strings.Count(out.String(), done) != 1 {
 			t.Fatalf("%s: %+v %v %q", tc.route, stats, e, out.String())
 		}
 	}
