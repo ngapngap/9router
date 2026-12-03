@@ -91,7 +91,10 @@ func validUsage(u map[string]any) bool {
 }
 
 func estimateUsage(requestUnits, outputUnits int) map[string]any {
-	in := math.Ceil(float64(requestUnits) / 4)
+	return estimateUsageWithInput(math.Ceil(float64(requestUnits)/4), outputUnits)
+}
+
+func estimateUsageWithInput(in float64, outputUnits int) map[string]any {
 	out := float64(0)
 	if outputUnits > 0 {
 		out = math.Max(1, math.Floor(float64(outputUnits)/4))
@@ -143,4 +146,57 @@ func copyUsage(v any) map[string]any {
 		return nil
 	}
 	return out
+}
+
+// IPC consumers use JS safe integers. Reject invalid fields rather than
+// coercing them or converting missing counts into explicit zeroes.
+const maxExactTokenCount = 1<<53 - 1
+
+func (f *TokenFacts) accumulate(usage map[string]any) {
+	if usage == nil {
+		return
+	}
+	update := func(current **int64, candidates ...any) {
+		for _, candidate := range candidates {
+			v, ok := candidate.(float64)
+			if !ok || v < 0 || v > maxExactTokenCount || math.Trunc(v) != v {
+				continue
+			}
+			n := int64(v)
+			if *current == nil || **current < n {
+				*current = &n
+			}
+			return
+		}
+	}
+	prompt, completion := object(usage["prompt_tokens_details"]), object(usage["completion_tokens_details"])
+	update(&f.Input, usage["prompt_tokens"])
+	update(&f.Output, usage["completion_tokens"])
+	update(&f.CachedInput, prompt["cached_tokens"], usage["prompt_cache_hit_tokens"], usage["cached_tokens"])
+	update(&f.CacheCreation, prompt["cache_creation_tokens"], usage["cache_creation_input_tokens"])
+	update(&f.ReasoningOutput, completion["reasoning_tokens"], usage["reasoning_tokens"])
+}
+
+// An all-zero prompt/output placeholder is not a usage report. Once the
+// provider reports real counts, keep any explicitly reported zero fields.
+func (f TokenFacts) present() bool {
+	for _, count := range []*int64{f.Input, f.Output, f.CachedInput, f.CacheCreation, f.ReasoningOutput} {
+		if count != nil && *count > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (f TokenFacts) raw() map[string]any {
+	u := make(map[string]any, 5)
+	for key, count := range map[string]*int64{
+		"prompt_tokens": f.Input, "completion_tokens": f.Output, "cached_tokens": f.CachedInput,
+		"cache_creation_input_tokens": f.CacheCreation, "reasoning_tokens": f.ReasoningOutput,
+	} {
+		if count != nil {
+			u[key] = float64(*count)
+		}
+	}
+	return u
 }

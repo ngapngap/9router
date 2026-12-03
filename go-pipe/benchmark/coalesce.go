@@ -40,6 +40,7 @@ type output struct {
 	ctx      context.Context
 	dst      io.Writer
 	window   time.Duration
+	written  bool
 	batch    []byte
 	deadline time.Time
 }
@@ -60,6 +61,7 @@ func (o *output) write(b []byte) error {
 	if n != len(b) {
 		return io.ErrShortWrite
 	}
+	o.written = true
 	if w, ok := o.dst.(interface{ Flush() error }); ok {
 		return w.Flush()
 	}

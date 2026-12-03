@@ -84,16 +84,31 @@ func (r *prefixReader) Read(p []byte) (int, error) {
 // reader adopts the outstanding read; it must not start another read until that
 // result has been consumed. Callers own src and close it on cancellation/refusal.
 func peek(ctx context.Context, src io.Reader, window time.Duration) (io.Reader, *QueueRefusal) {
+	return peekBounded(ctx, src, window, PeekBytes)
+}
+
+// PeekAutoClawQueue recognizes the retained HTTP-200 queue event. The caller
+// owns src (including cancellation); the returned reader replays its prefix and
+// adopts any outstanding read. Invalid limits are rejected by the caller; this
+// function does no reading for invalid limits.
+func PeekAutoClawQueue(ctx context.Context, src io.Reader, window time.Duration, limit int) (io.Reader, *QueueRefusal) {
+	if window <= 0 || window > PeekWindow || limit <= 0 || limit > PeekBytes {
+		return src, nil
+	}
+	return peekBounded(ctx, src, window, limit)
+}
+
+func peekBounded(ctx context.Context, src io.Reader, window time.Duration, limit int) (io.Reader, *QueueRefusal) {
 	timer := time.NewTimer(window)
 	defer timer.Stop()
-	storage := make([]byte, PeekBytes)
+	storage := make([]byte, limit)
 	prefix := storage[:0]
 	var pending <-chan readResult
 	var failure error
 	var emptyReads int
 
 peekLoop:
-	for len(prefix) < PeekBytes {
+	for len(prefix) < limit {
 		select {
 		case <-ctx.Done():
 			break peekLoop

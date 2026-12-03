@@ -36,6 +36,18 @@ type Options struct {
 	ToolNames         map[string]string
 	LiftAliases       bool
 	Created           time.Time
+	// Profile applies the edge contract without changing default replay behavior.
+	// For this profile the caller must explicitly opt in to, and run, the queue peek.
+	Profile *EdgeProfile
+}
+
+// EdgeProfile supplies Node-approved options on the two implemented lanes.
+// Wire buffer, done sentinel and abort framing are fixed by those lanes.
+type EdgeProfile struct {
+	EstimatedInputTokens         int64
+	HeadHold, DeferredCompletion time.Duration
+	// StallError selects the fixed stall-specific abort message.
+	StallError error
 }
 
 // Stats separates observed accounting facts from the client-facing terminal.
@@ -47,6 +59,19 @@ type Stats struct {
 	UsageSource string         `json:"usageSource"`
 	Terminal    string         `json:"terminal"`
 	Truncated   bool           `json:"truncated"`
+
+	// Edge-only observations, not serialized into benchmark evidence.
+	ReportedUsage    TokenFacts `json:"-"`
+	ContentUnits     int        `json:"-"`
+	UpstreamTerminal bool       `json:"-"`
+	Aborted          bool       `json:"-"`
+	WireFailed       bool       `json:"-"`
+}
+
+// TokenFacts contains distinct nullable, unbuffered upstream token counts.
+// Input uses Chat's cache-inclusive prompt count; cache counts are subsets.
+type TokenFacts struct {
+	Input, Output, CachedInput, CacheCreation, ReasoningOutput *int64
 }
 
 var ErrLineTooLong = errors.New("replay SSE line exceeds 2 MiB")
@@ -133,7 +158,13 @@ func run(ctx context.Context, src io.ReadCloser, dst io.Writer, opts Options, wi
 		return stats, err
 	}
 	var upstream io.Reader = src
-	if opts.Route == RouteAutoClaw {
+	if opts.Profile != nil {
+		p := opts.Profile
+		if p.EstimatedInputTokens < 0 || p.EstimatedInputTokens > maxExactTokenCount || (opts.Route == RouteResponses && (p.HeadHold <= 0 || p.HeadHold > HeadWindow || p.DeferredCompletion <= 0 || p.DeferredCompletion > CompletionWindow)) {
+			return stats, errors.New("invalid edge replay profile")
+		}
+		windows.head, windows.completion = p.HeadHold, p.DeferredCompletion
+	} else if opts.Route == RouteAutoClaw {
 		var queue *QueueRefusal
 		upstream, queue = peek(ctx, src, windows.peek)
 		if queue != nil {
@@ -153,14 +184,29 @@ func run(ctx context.Context, src io.ReadCloser, dst io.Writer, opts Options, wi
 		s.responses = newResponses(opts.Created, opts.CustomTools)
 	}
 	defer func() {
-		stats.RawUsage = s.raw
-		if !validUsage(stats.RawUsage) {
-			if s.seenOutput > 0 {
-				stats.RawUsage = estimateUsage(s.requestUnits(), s.seenOutput)
+		if opts.Profile != nil {
+			stats.ContentUnits, stats.UpstreamTerminal = s.seenOutput, s.upstreamFinish
+			stats.UsageSource = "missing"
+			if stats.ReportedUsage.present() {
+				stats.RawUsage = stats.ReportedUsage.raw()
+				stats.UsageSource = "reported"
+			} else if s.seenOutput > 0 {
+				stats.RawUsage = s.estimate()
 				stats.UsageSource = "estimated"
 			}
+			if stats.UsageSource != "reported" {
+				stats.ReportedUsage = TokenFacts{}
+			}
 		} else {
-			stats.UsageSource = "reported"
+			stats.RawUsage = s.raw
+			if !validUsage(stats.RawUsage) {
+				if s.seenOutput > 0 {
+					stats.RawUsage = estimateUsage(s.requestUnits(), s.seenOutput)
+					stats.UsageSource = "estimated"
+				}
+			} else {
+				stats.UsageSource = "reported"
+			}
 		}
 		if ctx.Err() != nil && stats.Terminal == "" {
 			stats.Terminal = "cancelled"
@@ -220,7 +266,8 @@ func run(ctx context.Context, src io.ReadCloser, dst io.Writer, opts Options, wi
 				err = s.finish("eof")
 				return stats, err
 			}
-			if len(result.bytes) > 0 {
+			// Never commit a residual line on a failing transport read.
+			if len(result.bytes) > 0 && (opts.Profile == nil || result.err == nil || errors.Is(result.err, io.EOF)) {
 				finished, e := s.line(string(result.bytes), result.err != nil)
 				if e != nil || finished {
 					return stats, e
@@ -234,7 +281,7 @@ func run(ctx context.Context, src io.ReadCloser, dst io.Writer, opts Options, wi
 				if ctx.Err() != nil {
 					return stats, ctx.Err()
 				}
-				if e := s.abort(); e != nil {
+				if e := s.abort(result.err); e != nil {
 					return stats, errors.Join(result.err, e)
 				}
 				return stats, result.err // retain original failure for diagnostics
@@ -274,6 +321,13 @@ func (s *stream) requestUnits() int {
 	return s.opts.RequestBytes
 }
 
+func (s *stream) estimate() map[string]any {
+	if s.opts.Profile == nil {
+		return estimateUsage(s.requestUnits(), s.seenOutput)
+	}
+	return estimateUsageWithInput(float64(s.opts.Profile.EstimatedInputTokens), s.seenOutput)
+}
+
 func (s *stream) line(line string, unterminated bool) (bool, error) {
 	// TextDecoder streaming reassembles UTF-8 before processing complete lines.
 	line = strings.ToValidUTF8(line, "\ufffd")
@@ -308,10 +362,17 @@ func (s *stream) line(line string, unterminated bool) (bool, error) {
 	if json.Unmarshal([]byte(payload), &chunk) != nil || chunk == nil {
 		return false, nil
 	}
+	if s.opts.Profile != nil {
+		s.stats.ReportedUsage.accumulate(object(chunk["usage"]))
+	}
 	choice := firstChoice(chunk)
 	_, finishType := choice["finish_reason"].(string)
 	finish := text(choice["finish_reason"]) != ""
 	if s.responses == nil && unterminated {
+		if s.opts.Profile != nil {
+			s.observe(choice)
+			s.upstreamFinish = s.upstreamFinish || finishType
+		}
 		// The retained passthrough flush relays an unterminated residual without
 		// the middle-of-stream transforms. Preserve its JSON but frame it safely.
 		return false, s.out.frame([]byte("data: "+payload+"\n\n"), finish)
@@ -330,7 +391,7 @@ func (s *stream) line(line string, unterminated bool) (bool, error) {
 		if finish {
 			raw := s.raw
 			if !validUsage(raw) {
-				raw = estimateUsage(s.requestUnits(), s.seenOutput)
+				raw = s.estimate()
 			}
 			s.stats.WireUsage = chatWireUsage(raw)
 			chunk["usage"] = s.stats.WireUsage
@@ -467,6 +528,7 @@ func (s *stream) finish(cause string) error {
 			return e
 		}
 		if !s.responses.completed {
+			s.stats.WireFailed = s.opts.Profile != nil
 			if e := s.emit("response.failed", map[string]any{"type": "response.failed", "response": map[string]any{"id": "resp_" + strconv.FormatInt(s.opts.Created.UnixMilli(), 10), "status": "failed", "error": map[string]any{"type": "stream_error", "code": "stream_disconnected", "message": "stream closed before response.completed"}}}); e != nil {
 				return e
 			}
@@ -477,6 +539,7 @@ func (s *stream) finish(cause string) error {
 		s.stats.Truncated = s.answered && !s.upstreamFinish
 	} else if cause == "eof" && s.answered && !s.upstreamFinish {
 		s.stats.Truncated = true
+		s.stats.WireFailed = s.opts.Profile != nil
 		if e := s.wireError("bad_gateway", "upstream stream ended before the response completed"); e != nil {
 			return e
 		}
@@ -508,11 +571,26 @@ func (s *stream) wireError(code, message string) error {
 	return s.out.frame([]byte("data: "+string(b)+"\n\n"), true)
 }
 
-func (s *stream) abort() error {
+func (s *stream) abort(cause error) error {
+	if s.opts.Profile != nil {
+		s.stats.Aborted = true
+		s.stats.Truncated = s.answered && !s.upstreamFinish
+		s.stats.Terminal = "upstream_error"
+		// Without a write, the edge still owns a normal HTTP error. In particular,
+		// don't publish a held Responses head or Chat coalescing buffer.
+		if !s.out.written {
+			return nil
+		}
+	}
+	s.stats.WireFailed = s.opts.Profile != nil
 	// The production handler uses a bare 504-style SSE error for Chat→Responses
 	// conversion; response.failed is only its same-format Responses relay abort.
 	// Flush only already committed output; do not publish a held pre-commit head.
-	if e := s.wireError("gateway_timeout", "upstream connection lost"); e != nil {
+	message := "upstream connection lost"
+	if p := s.opts.Profile; p != nil && p.StallError != nil && errors.Is(cause, p.StallError) {
+		message = "stream stall timeout"
+	}
+	if e := s.wireError("gateway_timeout", message); e != nil {
 		return e
 	}
 	if e := s.sendDone(); e != nil {
