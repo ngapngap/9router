@@ -307,19 +307,50 @@ export default function ProfilePage() {
     }
   };
 
-  const handleExportDatabase = async (password) => {
+  const prepareExportDatabase = async () => {
     setDbLoading(true);
     setDbStatus({ type: "", message: "" });
     try {
       const res = await fetch("/api/settings/database/export", {
-        method: "POST",
         mode: "same-origin",
         credentials: "same-origin",
         cache: "no-store",
         redirect: "error",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password }),
       });
+      if (!res.ok) throw new Error();
+      const mode = await res.json();
+      if (typeof mode?.usePost !== "boolean") throw new Error();
+      setDbAuth({ open: true, mode: "export", password: "", usePost: mode.usePost });
+    } catch {
+      setDbStatus({ type: "error", message: "Database export is unavailable. Sign in and try again." });
+    } finally {
+      setDbLoading(false);
+    }
+  };
+
+  const handleExportDatabase = async (password, usePost) => {
+    setDbLoading(true);
+    setDbStatus({ type: "", message: "" });
+    try {
+      if (typeof usePost !== "boolean") throw new Error("Database export mode unavailable");
+      const requestOptions = {
+        mode: "same-origin",
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "error",
+      };
+      // Select once, before sending credentials. A failed POST is never retried as GET.
+      const res = usePost
+        ? await fetch("/api/settings/database/export", {
+          ...requestOptions,
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password }),
+        })
+        : await fetch("/api/settings/database", {
+          ...requestOptions,
+          headers: { "x-9r-password": password },
+        });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         throw new Error(data.error || "Failed to export database");
@@ -386,9 +417,9 @@ export default function ProfilePage() {
 
   // Confirm password modal, then run export or import.
   const handleDbAuthConfirm = async () => {
-    const { mode, password } = dbAuth;
+    const { mode, password, usePost } = dbAuth;
     setDbAuth({ open: false, mode: "", password: "" });
-    if (mode === "export") await handleExportDatabase(password);
+    if (mode === "export") await handleExportDatabase(password, usePost);
     else if (mode === "import") await runImportDatabase(password);
   };
 
@@ -463,7 +494,7 @@ export default function ProfilePage() {
               <Button
                 variant="secondary"
                 icon="download"
-                onClick={() => setDbAuth({ open: true, mode: "export", password: "" })}
+                onClick={prepareExportDatabase}
                 loading={dbLoading}
                 className="w-full sm:w-auto"
               >

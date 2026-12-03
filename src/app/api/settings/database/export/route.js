@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { verifyDashboardAuthToken, verifyDashboardPassword } from "@/lib/auth/dashboardSession";
 import { exportDb } from "@/lib/localDb";
 
+export const dynamic = "force-dynamic";
+
 const MAX_BODY_BYTES = 4096;
 const AUTHORITY = /^(?:\[[\da-f:.]+\]|[a-z\d._-]+)(?::\d{1,5})?$/i;
 
@@ -65,12 +67,29 @@ async function readPasswordBody(request) {
   return { status: 400, error: "Invalid request body" };
 }
 
-// Still behind the always-protected DB prefix in dashboardGuard. This endpoint
-// only accepts a dashboard session, even if the guard authorized a valid CLI token.
+async function hasDashboardSession(request) {
+  return verifyDashboardAuthToken(request.cookies.get("auth_token")?.value);
+}
+
+// Both handlers also inherit the always-protected DB prefix in dashboardGuard.
+// A valid CLI token accepted by the guard is not a dashboard session.
+export async function GET(request) {
+  try {
+    if (!(await hasDashboardSession(request))) return json({ error: "Unauthorized" }, 401);
+    // Set only by the executable wrapper's selected startup branch, not by app
+    // settings or any client-supplied value. Unknown runtimes get no capability.
+    const usePost = globalThis[Symbol.for("9router.databaseExportTransport")];
+    if (typeof usePost === "boolean") return json({ usePost });
+  } catch {
+    // A missing or failed capability must not select the legacy export path.
+  }
+  return json({ error: "Database export mode unavailable" }, 503);
+}
+
 export async function POST(request) {
   if (!isSameOriginBrowserRequest(request)) return json({ error: "Invalid request origin" }, 403);
   try {
-    if (!(await verifyDashboardAuthToken(request.cookies.get("auth_token")?.value))) {
+    if (!(await hasDashboardSession(request))) {
       return json({ error: "Unauthorized" }, 401);
     }
     const { password, status, error } = await readPasswordBody(request);

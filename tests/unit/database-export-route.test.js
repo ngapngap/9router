@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   verifyDashboardAuthToken: vi.fn(),
@@ -12,7 +12,7 @@ vi.mock("@/lib/auth/dashboardSession", () => ({
 }));
 vi.mock("@/lib/localDb", () => ({ exportDb: mocks.exportDb }));
 
-import { POST } from "../../src/app/api/settings/database/export/route.js";
+import { GET, POST } from "../../src/app/api/settings/database/export/route.js";
 
 const password = "fixture-password";
 const payload = { settings: { theme: "dark" } };
@@ -24,11 +24,11 @@ const publicHeaders = {
 };
 const exportPath = "/api/settings/database/export";
 
-function request({ headers = {}, body = JSON.stringify({ password }), token = "valid-jwt" } = {}) {
+function request({ method = "POST", headers = {}, body = JSON.stringify({ password }), token = "valid-jwt" } = {}) {
   const rawHeaders = new Headers({ ...publicHeaders, ...headers });
   for (const [name, value] of Object.entries(headers)) if (value === null) rawHeaders.delete(name);
   return Object.assign(new Request(`http://localhost:20128${exportPath}`, {
-    method: "POST", headers: rawHeaders, body, duplex: "half",
+    method, headers: rawHeaders, body: method === "POST" ? body : null, duplex: "half",
   }), {
     cookies: { get: (name) => name === "auth_token" && token ? { value: token } : undefined },
   });
@@ -41,6 +41,41 @@ async function expectRejection(req, status, error) {
   expect(await res.json()).toEqual({ error });
   expect(mocks.exportDb).not.toHaveBeenCalled();
 }
+
+describe("dashboard backup export transport capability", () => {
+  const modeKey = Symbol.for("9router.databaseExportTransport");
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.verifyDashboardAuthToken.mockImplementation(async (token) => token === "valid-jwt");
+  });
+
+  afterEach(() => { delete globalThis[modeKey]; });
+
+  it.each([false, true])("reports only the server-selected mode (%s)", async (usePost) => {
+    globalThis[modeKey] = usePost;
+    const res = await GET(request({ method: "GET", headers: { "x-9r-go-peer": "1", "x-export-mode": String(!usePost) } }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({ usePost });
+    expect(mocks.verifyDashboardPassword).not.toHaveBeenCalled();
+    expect(mocks.exportDb).not.toHaveBeenCalled();
+  });
+
+  it("does not select a transport when boot mode is unknown", async () => {
+    const res = await GET(request({ method: "GET", headers: { "x-export-mode": "false" } }));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({ error: "Database export mode unavailable" });
+  });
+
+  it("requires a session even for the non-secret capability", async () => {
+    globalThis[modeKey] = false;
+    const res = await GET(request({ method: "GET", token: null, headers: { "x-9r-cli-token": "legacy-cli-token" } }));
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "Unauthorized" });
+  });
+});
 
 describe("password-bearing dashboard backup export", () => {
   beforeEach(() => {

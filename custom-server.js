@@ -296,8 +296,13 @@ module.exports = { installSignalHandlers, isInternalTarget };
 if (require.main === module) {
   // Next must not race our application-level drain and DB shutdown.
   process.env.NEXT_MANUAL_SIG_HANDLE = "1";
-  if (["NINEROUTER_IPC_SOCKET", "NINEROUTER_IPC_TOKEN", "NINEROUTER_SUPERVISOR_FD"]
-    .some((key) => process.env[key] !== undefined)) {
+  const privateIngress = ["NINEROUTER_IPC_SOCKET", "NINEROUTER_IPC_TOKEN", "NINEROUTER_SUPERVISOR_FD"]
+    .some((key) => process.env[key] !== undefined);
+  // Publish the selected runtime mode to the in-process dashboard. This cannot
+  // be inherited by a child or set by a setting/header. Invalid private startup
+  // aborts below before any dashboard route can read it.
+  Object.defineProperty(globalThis, Symbol.for("9router.databaseExportTransport"), { value: privateIngress });
+  if (privateIngress) {
     try {
       const privatePeer = require("./src/lib/goPipe/privatePeer.cjs");
       const config = privatePeer.readPrivateConfig();
