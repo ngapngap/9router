@@ -52,11 +52,21 @@ func (c *verifiedConfig) flags(fs *flag.FlagSet) {
 func (c verifiedConfig) requested() bool { return c != (verifiedConfig{}) }
 
 func (c verifiedConfig) validate() error {
-	if c.manifest == "" || c.golden == "" || c.evidence == "" || !hexPin.MatchString(c.manifestSHA) || !hexPin.MatchString(c.goldenSHA) || !caseName.MatchString(c.caseID) {
-		return errors.New("verified replay requires -manifest, -manifest-sha256, -golden, -golden-sha256, -case, and -replay-evidence")
+	if c.evidence == "" {
+		return errors.New("verified replay requires -replay-evidence")
+	}
+	if err := c.validatePins(); err != nil {
+		return err
 	}
 	if (c.jobSHA != "" || c.requestID != "") && (!hexPin.MatchString(c.jobSHA) || !caseName.MatchString(c.requestID)) {
 		return errors.New("verified job evidence requires a SHA-256 and a unique request ID")
+	}
+	return nil
+}
+
+func (c verifiedConfig) validatePins() error {
+	if c.manifest == "" || c.golden == "" || !hexPin.MatchString(c.manifestSHA) || !hexPin.MatchString(c.goldenSHA) || !caseName.MatchString(c.caseID) {
+		return errors.New("verified replay requires -manifest, -manifest-sha256, -golden, -golden-sha256, and -case")
 	}
 	return nil
 }
@@ -70,6 +80,7 @@ type descriptor struct {
 type fixtureCase struct {
 	ID             string            `json:"id"`
 	Route          string            `json:"route"`
+	Origin         string            `json:"origin"`
 	UsageSource    string            `json:"usageSource"`
 	OutputTokens   *int64            `json:"outputTokens"`
 	ExpectedStatus int               `json:"expectedStatus"`
@@ -254,6 +265,11 @@ func loadVerified(c config) (f verifiedFixture, err error) {
 	}
 	if f.ID == "" || f.Comparison != nil || (f.Route != pipe.RouteAutoClaw && f.Route != pipe.RouteResponses) || (f.ExpectedStatus != 200 && (f.ExpectedStatus != 429 || f.Route != pipe.RouteAutoClaw)) || f.UpstreamChunks < 1 || f.UpstreamChunks > maxSegments {
 		return f, errors.New("missing or unsupported manifest case")
+	}
+	if c.worker && (f.Origin != "synthetic" || f.ExpectedStatus != 200) {
+		// This declares scope, not provenance. Reject non-synthetic labels
+		// before opening the referenced input and golden wire descriptors.
+		return f, errors.New("worker accepts only synthetic HTTP-200 fixtures")
 	}
 	switch f.UsageSource {
 	case "reported":

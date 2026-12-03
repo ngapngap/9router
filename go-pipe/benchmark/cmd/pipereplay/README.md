@@ -29,3 +29,23 @@ pipereplay -mode uds -coalesce 3ms \
 Use `-mode pure` for the in-process comparison. Reports distinguish fully consumed sidecar segments from actual `Read`/`Write` call sizes: a small pipeline buffer or a short socket read can split a segment, but reads never cross one. UDS writes the raw fixture bytes and bounds reads on the receiving end; an AF_UNIX stream does not preserve write boundaries by itself. Reports retain actual ingress byte hashes and, for UDS, client-side socket reads of the resulting SSE. A 429 can finish early and report only the segments actually consumed; some systems may instead return a socket reset on early close, in which case no success report is emitted. A successful 200 requires complete segment and byte coverage. No inter-segment delays are synthesized. TTFT is from the worker's monotonic clock to receipt of the first complete SSE content or tool-argument event; it is null when no such event is observed. Neither the input data nor client SSE is emitted in verified mode; the JSON report contains usage and queue metadata and must stay private.
 
 This is a one-request process and a response-only diagnostic. Tests use synthetic data and do not replace the review of the Node capture, approval, isolation, or measurement. See [the offline gate component collector](../../measure/replay/README.md) for optional gate job binding and the remaining prerequisites.
+
+## Persistent synthetic worker protocol
+
+Add `-worker` to the verified invocation above and omit `-replay-evidence`. Set `-case` to a **synthetic HTTP-200 fixture**; the worker rejects any other declared origin or outcome before readiness. It reads and pins the artifacts once at startup and fixes the transport and coalescing window for its lifetime. No input paths, upstream addresses, policy commands, job IDs or evidence files may be supplied over stdio. Use only synthetic bytes in a private read-only staging tree; the manifest's origin label does not prove provenance.
+
+Use dedicated pipes and a trusted local controller. Stdout is framed protocol data only, and diagnostics are on stderr. Each frame is a four-byte unsigned big-endian payload length followed by one UTF-8 JSON object. Commands are limited to 1,024 bytes, replies to 8 MiB; there is no request body. The worker sends an initial `seq:0, op:"ready"` reply with its fixed `binding` (transport, case, coalescing and input/oracle hashes). Then send one command at a time and read its full reply before proceeding:
+
+| Command `op` | Additional fields | Resulting `phase` |
+| --- | --- | --- |
+| `warmup-start` | `count`: 1–8192 | `warmup` |
+| `replay` | none | `warmup` (one completed warm-up) |
+| `warmup-drain` | none | `warmup-drained` (requires exact warm-up count) |
+| `measure-start` | `count`: 1–8192 | `measure` |
+| `replay` | none | `measure` (one completed replay) |
+| `measure-drain` | none | `measure-drained` (requires exact measure count) |
+| `shutdown` | none | `closed`, then process exit |
+
+Each command has only `op`, a consecutive integer `seq` (starting at 1), and `count` where listed. For example, the first payload can be `{"seq":1,"op":"warmup-start","count":2}`. Replies echo `seq` and `op` and include `version:1`, `kind:"persistent-synthetic-replay-not-gate-evidence"`, `phase`, and phase-local `expected` and `completed` counts. Only `replay` replies carry a `report`: the actual one-shot replay facts with the request ID `seq-N`, scoped by the enclosing phase. There is no error reply or recovery after malformed input, unexpected EOF, an invalid transition, a short write or replay failure: the process exits nonzero. A replay gets a 30-second context deadline; controllers should enforce their own session and stdio deadlines and terminate stalled workers. This worker is serial, not a concurrency or isolation demonstration.
+
+A drain acknowledgment means every requested replay in that phase returned and its response was written; it does not witness drained accounting, runtime quiescence, a CPU measurement window, or approval. UDS creates and tears down a private one-peer AF_UNIX socket for each replay. There is no network listener exposed to the controller, and both socket endpoints remain within the same worker process. The persistent protocol does not integrate with the gate or with the offline collector's job-bound one-shot report format.

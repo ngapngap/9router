@@ -22,6 +22,7 @@ type config struct {
 	mode, input, output, stats, request string
 	opts                                pipe.Options
 	verified                            verifiedConfig
+	worker                              bool
 }
 
 func parseArgs(args []string, diagnostics io.Writer) (config, error) {
@@ -36,6 +37,7 @@ func parseArgs(args []string, diagnostics io.Writer) (config, error) {
 	fs.StringVar(&c.stats, "stats", "", "write terminal stats separately as JSON")
 	fs.StringVar(&c.request, "request", "", "local JSON file for approximate request size and custom tool names only")
 	c.verified.flags(fs)
+	fs.BoolVar(&c.worker, "worker", false, "run the bounded synthetic replay stdio worker")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
@@ -50,12 +52,15 @@ func parseArgs(args []string, diagnostics io.Writer) (config, error) {
 	if c.opts.Coalesce < 0 || c.opts.Coalesce > pipe.MaxCoalesce {
 		return c, fmt.Errorf("-coalesce must be between 0 and %s", pipe.MaxCoalesce)
 	}
-	if c.verified.requested() {
+	if c.worker || c.verified.requested() {
 		if c.verified.jobSHA != "" && c.opts.Coalesce%time.Microsecond != 0 {
 			return c, errors.New("job-bound coalescing must use whole microseconds")
 		}
 		if c.input != "" || c.output != "" || c.stats != "" || c.request != "" || c.opts.Route != "" {
 			return c, errors.New("verified replay takes route and input from its manifest; raw file flags are unavailable")
+		}
+		if c.worker {
+			return c, c.validateWorker()
 		}
 		return c, c.verified.validate()
 	}
@@ -228,7 +233,15 @@ func main() {
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err = run(ctx, c, os.Stdout)
+	if c.worker {
+		// Closing the dedicated stdio pipes unblocks a stalled controller on
+		// signal cancellation. The worker never uses these for diagnostics.
+		stopIO := context.AfterFunc(ctx, func() { _ = os.Stdin.Close(); _ = os.Stdout.Close() })
+		err = runWorker(ctx, c, os.Stdin, os.Stdout)
+		stopIO()
+	} else {
+		err = run(ctx, c, os.Stdout)
+	}
 	stop()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "pipereplay:", err)

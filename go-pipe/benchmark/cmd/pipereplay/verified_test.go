@@ -43,7 +43,7 @@ func stageReplay(t *testing.T, route string, upstream []byte, sizes []int, raw m
 		status, usageSource, tokens, ctype, truncations = 429, "none", nil, "application/json", []bool{}
 	}
 	m := store("manifest.json", marshal(map[string]any{"schemaVersion": 1, "cases": []any{map[string]any{
-		"id": id, "route": route, "expectedStatus": status, "usageSource": usageSource, "outputTokens": tokens, "upstreamChunks": len(sizes),
+		"id": id, "origin": "synthetic", "route": route, "expectedStatus": status, "usageSource": usageSource, "outputTokens": tokens, "upstreamChunks": len(sizes),
 		"request": store("request.json", []byte(`{"model":"replay"}`)), "upstream": store("upstream.sse", upstream), "chunks": store("chunks.json", marshal(sizes)),
 	}}}))
 	g := store("goldens.json", marshal(map[string]any{"schemaVersion": 1, "sourceRef": oracleRef, "scope": oracleScope, "captureClockMs": oracleClock, "fixtureManifestSha256": m.SHA,
