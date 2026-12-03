@@ -65,3 +65,15 @@ Per-job CPU = cgroup `user_usec + system_usec` delta, verified against `usage_us
 Gate checks: 100% required golden parity; both pure and UDS response replay **<0.15 CPU ms/output token** on authentic input; every eligible case **≥2.5×** CPU/request improvement against GĐ0a coalesced; eligible lanes **≥60%** of GĐ0a baseline CPU, calculated from weighted case CPU/request; full mix **≤40%** of GĐ0a baseline (also report vs slim). Within validated repeats use the worst observed candidate vs best observed baseline or eligible-lower/residual-upper coverage; these are empirical bounds, not statistical guarantees. With no mixed block, sum weighted measured candidate upper costs plus reviewed extra overhead and divide by the weighted conservative baseline lower costs. No earlier benefit is added twice.
 
 Exit codes: `0` = numeric and evidence checks passed; still only eligible for operator review, never a deploy permission. `1` = complete evidence and at least one threshold/golden failed. `2` = missing, mismatched, unverified, or otherwise indeterminate evidence. Both `1` and `2` mean stop, retain Node, and do not promote. New unit tests are code only; `python3 -m unittest discover -s go-pipe/benchmark/measure` is for later authorized verification, not benchmark evidence.
+
+## Read-only admission preflight
+
+Run from the reviewed benchmark checkout on the isolated Linux test host:
+
+```sh
+python3 go-pipe/benchmark/measure/preflight.py --plan /path/to/plan.json --check-linux-cgroup
+```
+
+The CLI only reads inputs and prints JSON to stdout. `sections` groups failures by plan key without printing evidence contents. Exit `2` (`BLOCKED` / `STOP`) means fix the reported inputs before running the gate. Exit `0` (`ADMISSION_READY_FOR_REVIEWED_RUN` / `ELIGIBLE_FOR_REVIEWED_GATE_RUN`) means the selected static checks passed. Without `--check-linux-cgroup`, the kernel checks are explicitly skipped; executable permissions are checked only on POSIX.
+
+This is **not** benchmark evidence, approval, or a Go decision. A matching hash, receipt, ELF header, or idle cgroup does not prove the binary's behavior, isolation, reviewer authority, or CPU parity. A known protocol-only supervisor and offline replay tools are not substitutes for reviewed serving and replay implementations. The operator still needs independently reviewed sources/builds, approved sandbox and fixture provenance, prepared cgroups, and the separate official `gate.py run` and `analyze` flow.
