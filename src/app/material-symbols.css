@@ -5,9 +5,9 @@
  * opsz 24, so the two files below are static instances pinned to those values,
  * one per fill state, subset to the ~200 icon names found in src/.
  *
- * Regenerate after adding an icon: .tmp-font/build_subset.py (scan_icons.py
- * rebuilds used.json from src/). A missing icon renders its ligature name as
- * plain text, so the failure is visible, not silent.
+ * Regenerate after adding an icon: scripts/fonts/build_subset.py (it re-scans
+ * src/ for icon names). A missing icon renders its ligature name as plain text,
+ * so the failure is visible, not silent.
  */
 @font-face {
   font-family: 'Material Symbols Outlined';
