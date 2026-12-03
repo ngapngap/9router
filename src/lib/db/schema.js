@@ -145,6 +145,7 @@ export const TABLES = {
     columns: {
       eventId: "TEXT PRIMARY KEY NOT NULL",
       processedAt: "TEXT NOT NULL",
+      factHash: "TEXT NOT NULL",
     },
     indexes: ["CREATE INDEX IF NOT EXISTS idx_pue_ts ON processedUsageEvents(processedAt)"],
   },

@@ -166,13 +166,14 @@ function adjustPendingCounter(counts, key, delta) {
   else delete counts[key];
 }
 
-export function trackPendingRequest(attemptId, model, provider, connectionId, started, error = false) {
+export function trackPendingRequest(attemptId, model, provider, connectionId, started, error = false, leaseMs = PENDING_TIMEOUT_MS) {
   if (!attemptId) return;
   const modelKey = provider ? `${model} (${provider})` : model;
   const active = pendingAttempts.get(attemptId);
   if (started) {
     if (active) return;
-    const timer = setTimeout(() => trackPendingRequest(attemptId, model, provider, connectionId, false), PENDING_TIMEOUT_MS);
+    const boundedLeaseMs = Number.isSafeInteger(leaseMs) && leaseMs > 0 ? Math.min(leaseMs, 20 * 60 * 1000) : PENDING_TIMEOUT_MS;
+    const timer = setTimeout(() => trackPendingRequest(attemptId, model, provider, connectionId, false), boundedLeaseMs);
     timer.unref?.();
     pendingAttempts.set(attemptId, { modelKey, connectionId, timer });
   } else {
@@ -269,6 +270,7 @@ function insertUsageHistory(db, entry) {
   );
 
   if (result.changes > 0) return true;
+  if (entry.eventId) return false;  // A collision is rejected by the pipe transaction.
   // Keep filling missing endpoint metadata on a replay, without counting it again.
   if (entry.endpoint) {
     db.run(`UPDATE usageHistory SET endpoint = ? WHERE attemptId = ? AND (endpoint IS NULL OR endpoint = '')`, [entry.endpoint, attemptId]);
@@ -311,6 +313,14 @@ function pipeUsageEntry(event) {
   const { usageMeta: meta, tokens } = event;
   return {
     eventId: event.eventId, requestId: event.requestId, attemptId: event.attemptId,
+    // Exact replay is independent of wire field order or mutable DB pricing.
+    // Persist only a digest of these previously validated accounting facts.
+    factHash: createHash("sha256").update(JSON.stringify([
+      event.v, event.kind, event.eventId, event.requestId, event.attemptId,
+      event.outcome, event.usageSource, event.committed, event.truncated,
+      tokens.input, tokens.output, tokens.cachedInput, tokens.cacheCreation, tokens.reasoningOutput,
+      meta.provider, meta.model, meta.connectionId, meta.apiKeyId, meta.endpoint, meta.startedAtMs,
+    ])).digest("hex"),
     timestamp: new Date(meta.startedAtMs).toISOString(),
     provider: meta.provider, model: meta.model, connectionId: meta.connectionId,
     apiKey: meta.apiKeyId === null ? null : usageApiKeyRef(meta.apiKeyId),
@@ -370,9 +380,14 @@ export async function persistPipeUsageBatch(events) {
       const writes = [];
       const byDate = new Map();
       for (const entry of entries) {
-        const marker = db.run(`INSERT INTO processedUsageEvents(eventId, processedAt) VALUES(?, ?)
-                               ON CONFLICT(eventId) DO NOTHING`, [entry.eventId, processedAt]);
-        if (!marker.changes || !insertUsageHistory(db, entry)) continue;
+        const marker = db.run(`INSERT INTO processedUsageEvents(eventId, processedAt, factHash) VALUES(?, ?, ?)
+                               ON CONFLICT(eventId) DO NOTHING`, [entry.eventId, processedAt, entry.factHash]);
+        if (!marker.changes) {
+          const prior = db.get("SELECT factHash FROM processedUsageEvents WHERE eventId = ?", [entry.eventId]);
+          if (prior?.factHash !== entry.factHash) throw new Error("usage_event_conflict");
+          continue;
+        }
+        if (!insertUsageHistory(db, entry)) throw new Error("usage_attempt_conflict");
         writePipeRequestDetail(db, entry, config);
         const day = getLocalDateKey(entry.timestamp);
         if (!byDate.has(day)) byDate.set(day, []);

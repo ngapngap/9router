@@ -125,6 +125,9 @@ func Open(dataDir string) (*Outbox, error) {
 			return nil, ErrStorage
 		}
 		e := events[0]
+		if !canonicalEventID(e) {
+			return nil, ErrStorage
+		}
 		if _, found := o.ids[e.EventID]; found {
 			return nil, ErrStorage
 		}
@@ -253,13 +256,18 @@ func (o *Outbox) expire(now time.Time) error {
 	return nil
 }
 
+func canonicalEventID(event ipcv1.PipeUsage) bool {
+	return !strings.Contains(event.RequestID, "/") && !strings.Contains(event.AttemptID, "/") &&
+		event.EventID == event.RequestID+"/"+event.AttemptID+"/final"
+}
+
 // Append returns success only after fsync of the new terminal record.
 func (o *Outbox) Append(event ipcv1.PipeUsage) error {
 	line, encodeErr := ipcv1.EncodeUsageBatch([]ipcv1.PipeUsage{event})
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	now := time.Now()
-	if encodeErr != nil || len(line) > maxRecordBytes || event.UsageMeta.StartedAtMS < now.Add(-maxAge).UnixMilli() || event.UsageMeta.StartedAtMS > now.Add(clockSkew).UnixMilli() {
+	if encodeErr != nil || !canonicalEventID(event) || len(line) > maxRecordBytes || event.UsageMeta.StartedAtMS < now.Add(-maxAge).UnixMilli() || event.UsageMeta.StartedAtMS > now.Add(clockSkew).UnixMilli() {
 		o.stats.Lost++
 		return ErrInvalid
 	}

@@ -120,6 +120,22 @@ describe("private usage IPC", () => {
     expect(count("usageHistory")).toBe(0);
   });
 
+  it("rejects altered replay facts or a different event sharing the same attempt", async () => {
+    const first = event(1);
+    const alter = { ...first, tokens: { ...first.tokens, output: 123 } };
+    const second = { ...first, requestId: "r2", eventId: "r2/a1/final" };
+    expect((await post(first, alter)).status).toBe(503);
+    expect(count("processedUsageEvents")).toBe(0);
+    expect(count("usageHistory")).toBe(0);
+    expect((await post(first)).status).toBe(200);
+    expect((await post(alter)).status).toBe(503);
+    expect((await post(second)).status).toBe(503);
+    expect((await post({ ...first, eventId: "wrong/a1/final" })).status).toBe(400);
+    expect(count("processedUsageEvents")).toBe(1);
+    expect(count("usageHistory")).toBe(1);
+    expect((await post(first)).status).toBe(200);
+  });
+
   it("rolls back all accounting if the daily update fails and ACKs only the replay", async () => {
     db.exec("CREATE TRIGGER fail_day BEFORE INSERT ON usageDaily BEGIN SELECT RAISE(ABORT, 'test'); END;");
     const e = event(1);

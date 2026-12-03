@@ -20,7 +20,8 @@ export async function handlePipeUsage(request) {
   try {
     events = await readUsageBatch(request);
     const now = Date.now();
-    if (!events.length || events.some(({ usageMeta: m }) =>
+    if (!events.length || events.some(({ eventId, requestId, attemptId, usageMeta: m }) =>
+      requestId.includes("/") || attemptId.includes("/") || eventId !== `${requestId}/${attemptId}/final` ||
       m.startedAtMs < now - MAX_ACCEPTED_AGE_MS || m.startedAtMs > now + MAX_CLOCK_SKEW_MS)) {
       return failure("invalid_usage_batch", 400);
     }
