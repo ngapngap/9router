@@ -3,7 +3,7 @@
  * the same wire format. A synthetic test-only model declares a Claude target,
  * but an OpenAI client should use the matching OpenAI transport without an
  * OpenAI -> Claude translation. No retired MiniMax registry entry is loaded.
- * Regression: https://github.com/decolua/9router/issues/3418
+ * Regression: https://github.com/ngapngap/9router/issues/3418
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 

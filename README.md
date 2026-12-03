@@ -11,7 +11,7 @@
 </div>
 
 > [!IMPORTANT]
-> README này mô tả **source branch `slim`** của fork [ngapngap/9router](https://github.com/ngapngap/9router), dựa trên [decolua/9router](https://github.com/decolua/9router). Không mặc định image `ghcr.io/ngapngap/9router:latest` hoặc bản npm đã phát hành chứa các thay đổi slim; hãy build từ đúng branch này.
+> README này mô tả **source branch `slim`** của fork [ngapngap/9router](https://github.com/ngapngap/9router), dựa trên [ngapngap/9router](https://github.com/ngapngap/9router). Không mặc định image `ghcr.io/ngapngap/9router:latest` hoặc bản npm đã phát hành chứa các thay đổi slim; hãy build từ đúng branch này.
 
 ## Phạm vi slim
 
@@ -142,4 +142,4 @@ Giữ [custom-server.js](custom-server.js) làm production entrypoint: lấy IP 
 - [Caveman](https://github.com/JuliusBrussee/caveman) / [Ponytail](https://github.com/DietrichGebert/ponytail) — nguồn cho các prompt hooks tùy chọn vẫn được giữ.
 - MIT License — xem [LICENSE](LICENSE).
 
-Fork ngapngap/9router dựa trên decolua/9router. Bạn chỉ trả cho provider dùng trực tiếp; giá/quota do provider quyết định.
+Fork ngapngap/9router dựa trên ngapngap/9router. Bạn chỉ trả cho provider dùng trực tiếp; giá/quota do provider quyết định.
