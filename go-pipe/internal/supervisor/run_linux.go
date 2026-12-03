@@ -239,6 +239,10 @@ func Run(signalCtx context.Context) int {
 		exitErr = <-c.exit
 		ready.stop.Store(true)
 		a.stop(true)
+		// Stop fresh TCP accepts on child loss without killing already accepted
+		// connections. Their committed streams can finish and retained keepalive
+		// clients can still observe health 503 until the drain closes the server.
+		_ = listen.Close()
 		close(exited)
 	}()
 
@@ -248,7 +252,7 @@ func Run(signalCtx context.Context) int {
 	server := edge.HTTPServer(":"+appPort, a.wrap(handler, ready.ready))
 	serveError := make(chan struct{})
 	go func() {
-		if err := server.Serve(listen); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := server.Serve(listen); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 			close(serveError)
 		}
 	}()
