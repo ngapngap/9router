@@ -2,6 +2,7 @@
 """Opt-in #72 driver for a separately reviewed, pinned local supervisor."""
 
 import argparse
+import hashlib
 import json
 import os
 import secrets
@@ -221,6 +222,46 @@ def preflight(args):
     )
 
 
+def read_runtime_json(path, *, limit, sha256=None, declared_bytes=None):
+    # Open the validated path directly, refusing a symlink or blocking FIFO.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        gate.require(
+            stat.S_ISREG(info.st_mode) and 0 < info.st_size <= limit,
+            "unsupported runtime artifact type or size",
+        )
+        raw = stream.read(info.st_size + 1)
+    gate.require(len(raw) == info.st_size, "runtime artifact size changed")
+    if declared_bytes is not None:
+        gate.require(
+            len(raw) == gate.integer(declared_bytes, "invalid byte count"),
+            "runtime artifact byte count mismatch",
+        )
+    if sha256 is not None:
+        gate.require(
+            hashlib.sha256(raw).hexdigest()
+            == gate.digest(sha256, "invalid runtime digest"),
+            "runtime artifact hash mismatch",
+        )
+    return gate.decode_json(raw.decode("utf-8"))
+
+
+def read_timing_witness(run_dir, descriptor):
+    digest = gate.digest(descriptor["sha256"], "invalid runtime digest")
+    declared = (
+        gate.integer(descriptor["bytes"], "invalid byte count")
+        if "bytes" in descriptor
+        else None
+    )
+    return read_runtime_json(
+        gate.contained(run_dir, descriptor["file"]),
+        limit=64 * 1024 * 1024,
+        sha256=digest,
+        declared_bytes=declared,
+    )
+
+
 def write_json(path, obj):
     """Publish once, atomically, on the private evidence filesystem."""
     pending = path.with_name(f".{path.name}.{secrets.token_hex(12)}.tmp")
@@ -305,12 +346,7 @@ class Supervisor:
             )
             time.sleep(min(0.01, self.remaining()))
         self.remaining()
-        info = response.lstat()
-        gate.require(
-            stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 4 * 1024 * 1024,
-            "invalid supervisor response file",
-        )
-        obj = gate.read_json(response)
+        obj = read_runtime_json(response, limit=4 * 1024 * 1024)
         require_fields(
             obj,
             {"schemaVersion", "sequence", "job", "operation", "payload"},
@@ -434,12 +470,15 @@ def lifecycle(client, supervisor, make_collector, run_dir, job, config):
             },
             "approved runtime instrumentation missing",
         )
-        attestation = gate.read_json(gate.artifact(run_dir, result["isolation"]))
+        attestation = read_timing_witness(run_dir, result["isolation"])
         gate.require(
-            all(attestation.get(k) == v for k, v in timestamps.items()),
+            all(
+                type(attestation.get(k)) is int and attestation[k] == v
+                for k, v in timestamps.items()
+            ),
             "attestation does not bind observed drain/window",
         )
-        raw_metrics = gate.read_json(gate.artifact(run_dir, result["metrics"]))
+        raw_metrics = read_timing_witness(run_dir, result["metrics"])
         gate.require(
             start
             <= raw_metrics["startNs"]

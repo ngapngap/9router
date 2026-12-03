@@ -93,17 +93,12 @@ class LifecycleTests(unittest.TestCase):
                 patch.object(driver, "check_roster", return_value=(8976, {}, set())),
                 patch.object(driver.time, "monotonic_ns", side_effect=[10, 30, 40]),
                 patch.object(
-                    driver.gate,
-                    "artifact",
-                    side_effect=lambda _root, descriptor: descriptor,
-                ),
-                patch.object(
-                    driver.gate,
-                    "read_json",
-                    side_effect={
+                    driver,
+                    "read_timing_witness",
+                    side_effect=lambda _root, desc: {
                         "attestation": measurements,
                         "metrics": {"startNs": 25, "endNs": 45},
-                    }.__getitem__,
+                    }[desc],
                 ),
             ):
                 if fail_operation or bad_attestation:
@@ -157,6 +152,23 @@ class LifecycleTests(unittest.TestCase):
         trace = self.run_lifecycle(bad_attestation=True)
         self.assertNotIn("client.finish", trace)
         self.assertEqual(trace[-2:], ["collector.close", "supervisor.close"])
+
+    @unittest.skipUnless(driver.sys.platform == "linux", "uses Linux file-open flags")
+    def test_runtime_json_hashes_consumed_bytes_and_caps_size(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "timing.json"
+            raw = b'{"startNs":12}'
+            path.write_bytes(raw)
+            digest = driver.hashlib.sha256(raw).hexdigest()
+            desc = {"file": path.name, "bytes": len(raw), "sha256": digest}
+            self.assertEqual(
+                driver.read_timing_witness(path.parent, desc), {"startNs": 12}
+            )
+            with self.assertRaises(driver.gate.Invalid):
+                driver.read_runtime_json(path, limit=len(raw) - 1)
+            path.write_bytes(raw.replace(b"12", b"13"))
+            with self.assertRaises(driver.gate.Invalid):
+                driver.read_timing_witness(path.parent, desc)
 
     def test_publish_once(self):
         with tempfile.TemporaryDirectory() as temporary:
