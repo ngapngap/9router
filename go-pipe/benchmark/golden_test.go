@@ -27,7 +27,7 @@ type goldenFixture struct {
 	ID             string            `json:"id"`
 	Route          string            `json:"route"`
 	ExpectedStatus int               `json:"expectedStatus"`
-	Comparison     string            `json:"comparison"`
+	Comparison     json.RawMessage   `json:"comparison"`
 	Origin         string            `json:"origin"`
 	Purpose        string            `json:"purpose"`
 	Tools          []string          `json:"customToolNames"`
@@ -39,18 +39,31 @@ type goldenFixture struct {
 }
 
 type goldenCase struct {
-	CaseID      string         `json:"caseId"`
-	Status      int            `json:"status"`
-	Wire        goldenFile     `json:"wire"`
-	RawUsage    map[string]any `json:"rawUsage"`
-	Truncations []*bool        `json:"truncations"`
-	ContentType string         `json:"contentType"`
-	Comparison  string         `json:"comparison"`
+	CaseID      string          `json:"caseId"`
+	Status      int             `json:"status"`
+	Wire        goldenFile      `json:"wire"`
+	RawUsage    map[string]any  `json:"rawUsage"`
+	Truncations []*bool         `json:"truncations"`
+	ContentType string          `json:"contentType"`
+	Comparison  json.RawMessage `json:"comparison"`
 }
 
 type goldenFrame struct {
 	Event string
 	Data  any
+}
+
+const duplicateDoneCaseID = "autoclaw-duplicate-done-edge"
+
+func countGoldenDoneLines(data []byte) int {
+	count := 0
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
+		line = bytes.TrimSpace(line)
+		if rest, ok := bytes.CutPrefix(line, []byte("data:")); ok && bytes.Equal(bytes.TrimSpace(rest), []byte("[DONE]")) {
+			count++
+		}
+	}
+	return count
 }
 
 func goldenRead(t *testing.T, root, name string) []byte {
@@ -174,14 +187,16 @@ func TestCapturedNodeGoldenParity(t *testing.T) {
 		if f.Route != RouteAutoClaw && f.Route != RouteResponses || f.ExpectedStatus != 200 && f.ExpectedStatus != 429 {
 			t.Fatalf("invalid fixture route/status: %s", f.ID)
 		}
-		if f.ID == "autoclaw-duplicate-done-edge" {
-			if f.Comparison != "spec-single-done" || f.Purpose != "edge" || f.Origin != "synthetic" || f.Route != RouteAutoClaw || f.ExpectedStatus != 200 {
-				t.Fatal("invalid duplicate-DONE witness profile")
-			}
-		} else if f.Comparison != "" {
-			t.Fatal("unsupported fixture comparison mode")
+		if f.Comparison != nil {
+			t.Fatal("historical comparison metadata is not accepted; regenerate reviewed oracle inputs")
+		}
+		if f.ID == duplicateDoneCaseID && (f.Purpose != "edge" || f.Origin != "synthetic" || f.Route != RouteAutoClaw || f.ExpectedStatus != 200) {
+			t.Fatal("invalid duplicate-DONE parity fixture profile")
 		}
 		byID[f.ID] = f
+	}
+	if byID[duplicateDoneCaseID].ID == "" {
+		t.Fatal("required duplicate-DONE parity fixture is missing")
 	}
 	for _, g := range capture.Cases {
 		fixture, ok := byID[g.CaseID]
@@ -189,7 +204,7 @@ func TestCapturedNodeGoldenParity(t *testing.T) {
 			t.Fatalf("missing or duplicated fixture %q", g.CaseID)
 		}
 		delete(byID, g.CaseID)
-		if g.Status != fixture.ExpectedStatus || g.Comparison != fixture.Comparison {
+		if g.Status != fixture.ExpectedStatus || g.Comparison != nil {
 			t.Fatalf("oracle record does not match fixture contract: %s", g.CaseID)
 		}
 		media, err := mime.ParseMediaType(g.ContentType)
@@ -207,6 +222,11 @@ func TestCapturedNodeGoldenParity(t *testing.T) {
 			upstream := goldenHashed(t, fixtures, fixture.Upstream)
 			request := goldenHashed(t, fixtures, fixture.Request)
 			wantWire := goldenHashed(t, goldens, g.Wire)
+			if g.CaseID == duplicateDoneCaseID {
+				if countGoldenDoneLines(upstream) != 2 || !bytes.HasSuffix(upstream, []byte(done+done)) || countGoldenDoneLines(wantWire) != 1 || !bytes.HasSuffix(wantWire, []byte(done)) {
+					t.Fatal("required duplicate-DONE parity fixture must retain exactly one verbatim upstream sentinel")
+				}
+			}
 			var compact bytes.Buffer
 			if err := json.Compact(&compact, request); err != nil {
 				t.Fatal(err)
@@ -259,23 +279,10 @@ func TestCapturedNodeGoldenParity(t *testing.T) {
 				if stats.Truncated != *g.Truncations[0] {
 					t.Fatal("truncation callback mismatch")
 				}
-				got, want := semanticFrames(t, output.Bytes()), semanticFrames(t, wantWire)
-				if fixture.Comparison == "spec-single-done" {
-					// Assert the known difference without reporting an exact parity
-					// success. Both sentinels must be real and consecutive at EOF;
-					// all other frames remain subject to the strict comparison.
-					doneFrame := goldenFrame{Data: "[DONE]"}
-					if len(want) < 2 || want[len(want)-2] != doneFrame || want[len(want)-1] != doneFrame || len(got) < 1 || got[len(got)-1] != doneFrame {
-						t.Fatal("duplicate-DONE discrepancy not observed")
-					}
-					for _, f := range want[:len(want)-2] {
-						if f == doneFrame {
-							t.Fatal("unexpected additional Node sentinel")
-						}
-					}
-					want = want[:len(want)-1]
-					t.Log("documented spec-conformance witness; not exact Node parity")
+				if g.CaseID == duplicateDoneCaseID && (countGoldenDoneLines(output.Bytes()) != 1 || !bytes.HasSuffix(output.Bytes(), []byte(done))) {
+					t.Fatal("Go did not retain exactly one original sentinel")
 				}
+				got, want := semanticFrames(t, output.Bytes()), semanticFrames(t, wantWire)
 				if len(got) != len(want) {
 					t.Fatalf("frames got %d, want %d", len(got), len(want))
 				}

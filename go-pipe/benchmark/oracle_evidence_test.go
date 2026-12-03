@@ -8,7 +8,8 @@ import (
 	"testing"
 )
 
-const pinnedOracleRef = "f8e2f10622151c30a19ab53e4111f8b6b3daab6b"
+// The earlier f8e2f106 oracle predates same-format [DONE] dedup and is historical only.
+const pinnedOracleRef = "15e4e8d74f571d433b42c2b8ce4c128e43235f31"
 const oracleScope = "in-memory post-P1 Node stream oracle; not quota, DB, policy, HTTP, or timed benchmark evidence"
 
 var goldenApprovalPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,120}$`)
@@ -116,6 +117,13 @@ func verifyOracleRegressions(t *testing.T, p parityInput, r oracleRegression) {
 }
 
 var requiredOracleAssertions = map[string][]string{
+	"tests/unit/passthrough-single-done.test.js": {
+		"drops a duplicate [DONE] in the same upstream chunk",
+		"drops a duplicate [DONE] split across upstream chunks",
+		"keeps trailing usage and other frames in order after duplicate [DONE]",
+		"drops a duplicate [DONE] left in the EOF buffer",
+		"emits the sentinel itself when upstream never sent one",
+	},
 	"tests/unit/autoclaw-queue-refusal.test.js": {
 		"turns a 200 queue stream into a 429 rate limit",
 		"replays the outstanding first read exactly once when it resolves just after the deadline",
