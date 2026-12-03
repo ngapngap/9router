@@ -287,6 +287,19 @@ describe("dashboard guard local-only access", () => {
   });
 });
 
+describe("dashboard guard database backup access", () => {
+  it("still requires authentication for the export subroute even with dashboard login disabled", async () => {
+    mocks.getSettings.mockResolvedValue({ requireLogin: false });
+    mocks.verifyDashboardAuthToken.mockResolvedValue(false);
+    const response = await proxy(request("/api/settings/database/export", {
+      host: "router.example.com",
+      "x-9r-cli-token": "not-a-valid-cli-token",
+    }));
+    expect(response.status).toBe(401);
+    expect(response.body.error).toBe("Unauthorized");
+  });
+});
+
 describe("dashboard guard helpers", () => {
   it("extracts bearer API keys before x-api-key", () => {
     const apiRequest = request("/v1/chat/completions", {
