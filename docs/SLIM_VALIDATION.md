@@ -92,3 +92,18 @@ Source candidate `f7bddc8682d05b055b0989bc150e81a7f1d360d0` contains exactly one
 | Container A/B and digest rollback | **NOT RUN:** no installed container runtime was found in the available Windows or WSL environment. The planned temporary `20129:20128` mapping and immutable digest/config rollback still need a sanctioned container host. |
 
 Before re-running #69, preserve the exact forced-stream assertion while updating it for regular Codex, fix usage dedup so distinct attempts with identical usage are both recorded and a replay counts only once, then repeat equal-token smoke and the independent suite/build. The raw Node adapter remains off. Source switchback is not an image rollback.
+
+## Live-upstream gate #73 — OPEN (2026-12-03)
+
+This is a documentation-only record of test-team observations from the [initial live report](https://github.com/ngapngap/9router/issues/73#issuecomment-7375225526) and the [refresh and queue follow-up](https://github.com/ngapngap/9router/issues/73#issuecomment-7377731696). The docs branch is based on the approved #69 candidate `89ff43ddf3acae0d753492217df8c3fcf93a8190`; it is not the revision that produced the reported live results. No upstream tests were rerun for this update, and no merge or promotion is implied.
+
+| Live evidence | Slim test candidate | Master control |
+|---|---|---|
+| Errors / HTTP 406 | Initial run: **15/35 HTTP 406**. Repeat at `b2cc45312c1f3b69338e63b8be0c906e18b05878`: **35/35 successful, no HTTP 406**; separate regression report: **48/48**. | `0.5.124`: corresponding prompt control returned HTTP 200. No matched corpus or aggregate error rate reported. |
+| Time to first token (TTFT) | Reported ~0.6–1.1 s for short requests and ~4.5–9.7 s for ~600 KB requests. | No comparable TTFT reported. |
+
+- **Real refresh criterion met, as reported:** on a disposable instance with a copied account, the test team set the stored expiry five minutes in the past. The live flow observed HTTP 401, then refreshed and persisted the new credentials with expiry about 24 hours later. The new access token worked on a subsequent request (HTTP 200). This meets the criterion of at least one refresh and a working new token. The follow-up does not independently identify a source SHA.
+- **Queue `810003` not reproduced, not a PASS:** bursts of 12 and then 20 concurrent requests with ~630 KB bodies all returned HTTP 200 (4.2–11.7 s end-to-end). These runs do not establish why the vendor queue occurs. Passive production observation instead of blocking this gate is a proposal pending owner acceptance, not an approved waiver or authorization to generate production traffic.
+- **Still missing for gate closure:** evidence of the required 50–100 short requests, ~2.3 MB Claude Code case and historical-406 corpus coverage; a matched master comparison for error rate and TTFT; and evidence of one-time test-account lock/quota controls and production isolation. The team reports that production was untouched, but a disposable instance and a copied account do not by themselves demonstrate those controls.
+
+[#73](https://github.com/ngapngap/9router/issues/73) remains open. This record does not approve deployment.
