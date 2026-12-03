@@ -15,10 +15,21 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
+from golden_evidence import ORACLE_REF, verify_go, verify_node
+from runtime_evidence import verify_runtime
+
 FULL = ("slim", "gdoa-coalesced", "go-uds")
 REPLAY = ("go-pure-replay", "go-uds-replay")
 ALL = FULL + REPLAY
 MIX = "__mix__"
+REQUIRED_EDGE_CASES = {
+    "autoclaw-queue",
+    "autoclaw-estimated-edge",
+    "autoclaw-duplicate-done-edge",
+    "autoclaw-tool-alias-edge",
+    "chat-to-responses-tool-think-edge",
+    "chat-to-responses-truncated-edge",
+}
 SHA = re.compile(r"[0-9a-f]{64}")
 ID = re.compile(r"[a-z][a-z0-9-]{0,79}")
 
@@ -40,15 +51,15 @@ def unique(pairs):
     return obj
 
 
-def read_json(path):
+def decode_json(text):
     def nonfinite(value):
         raise Invalid(f"non-finite JSON number: {value}")
 
-    return json.loads(
-        path.read_text(encoding="utf-8"),
-        object_pairs_hook=unique,
-        parse_constant=nonfinite,
-    )
+    return json.loads(text, object_pairs_hook=unique, parse_constant=nonfinite)
+
+
+def read_json(path):
+    return decode_json(path.read_text(encoding="utf-8"))
 
 
 def integer(value, label, minimum=0):
@@ -192,6 +203,15 @@ def load_plan(path):
         for field in ("request", "upstream", "chunks"):
             integer(case[field]["bytes"], f"fixture {field} bytes")
             artifact(manifest.parent, case[field])
+        if "comparison" in case:
+            require(
+                case["comparison"] == "spec-single-done"
+                and case_id == "autoclaw-duplicate-done-edge"
+                and case["origin"] == "synthetic"
+                and case["route"] == "autoclaw-direct"
+                and case["purpose"] == "edge",
+                "unsupported semantic divergence exception",
+            )
         cases[case_id] = case
     require(cases, "no fixtures")
     lanes = plan["workload"]
@@ -205,6 +225,7 @@ def load_plan(path):
         integer(lane["mixCount"], f"invalid mix count for {case_id}", 1)
         require(type(lane["eligible"]) is bool, "eligibility must be explicit")
         fixture = cases[case_id]
+        require("comparison" not in fixture, "known Spec divergence is non-timed only")
         if lane["eligible"]:
             require(
                 fixture["usageSource"] == "reported"
@@ -425,6 +446,9 @@ def observation(run_dir, job, cases):
     for field in ("cpuMax", "cpuset", "memoryMax"):
         raw = artifact(run_dir, proof[field]).read_text(encoding="ascii").strip()
         require(raw == job["profile"][field], f"cgroup {field} mismatch")
+    effective_hierarchy = verify_runtime(
+        run_dir, proof, job, artifact, read_json, require
+    )
     before = cpu_stat(artifact(run_dir, proof["cpuStatBefore"]))
     after = cpu_stat(artifact(run_dir, proof["cpuStatAfter"]))
     user, system, usage = (b - a for a, b in zip(before, after, strict=True))
@@ -501,6 +525,7 @@ def observation(run_dir, job, cases):
         "unproven diagnostic metric method",
     )
     return {
+        "effectiveCgroupHierarchy": effective_hierarchy,
         "requestCount": request_count,
         "tokens": tokens,
         "upstreamChunks": chunks,
@@ -550,6 +575,43 @@ def decision(passed, **metrics):
     return {"status": "PASS" if passed else "FAIL", **metrics}
 
 
+def verify_parity(root, oracle, cases, fixture_hash, refs):
+    case_ids = verify_node(
+        root, oracle, cases, fixture_hash, artifact, read_json, require
+    )
+    integration = oracle["integrationRef"]
+    require(
+        re.fullmatch(r"[0-9a-f]{40}", integration), "invalid pinned integration ref"
+    )
+    go_json = oracle["goTestJson"]
+    build = receipt(
+        root,
+        oracle["integrationBuild"],
+        {
+            "kind": "golden-integration-build",
+            "integrationRef": integration,
+            "fixturesSha256": fixture_hash,
+            "goldenReportSha256": oracle["goldenReport"]["sha256"],
+            "goTestJsonSha256": go_json["sha256"],
+            "refs": refs,
+            "cleanCheckoutVerified": True,
+            "dedicatedUncachedGoTestVerified": True,
+            "candidateBuildMatchesTestedIntegration": True,
+        },
+    )
+    artifact(root, build["sourceBuildEvidence"])
+    binding = (
+        f"PIPE_GOLDEN_BIND oracleRef={ORACLE_REF} fixturesSha256={fixture_hash} "
+        f"goldensSha256={oracle['goldenReport']['sha256']} "
+        f"regressionReceiptSha256={oracle['oracleRegressionEvidence']['sha256']} "
+        f"integrationRef={integration}"
+    )
+    passed, outcome = verify_go(
+        artifact(root, go_json), case_ids, binding, decode_json, require
+    )
+    return len(case_ids), passed, outcome
+
+
 def reduce_gate(plan, cases, runs, root):
     review = plan["review"]
     refs = {variant: plan["adapters"][variant]["ref"] for variant in ALL}
@@ -566,12 +628,7 @@ def reduce_gate(plan, cases, runs, root):
             "applicableByteParityVerified": True,
         },
     )
-    tests = integer(oracle["requiredChecks"], "no required golden checks", 1)
-    passed = integer(oracle["passingChecks"], "invalid passing golden checks")
-    require(passed <= tests, "invalid golden counts")
-    artifact(root, oracle["oracleRegressionEvidence"])
-    artifact(root, oracle["goldenReport"])
-    require(set(oracle["checkedCaseIds"]) == set(cases), "golden matrix not complete")
+    tests, passed, golden_outcome = verify_parity(root, oracle, cases, fixtures, refs)
     baseline = receipt(
         root,
         review["coalescedBaseline"],
@@ -605,7 +662,10 @@ def reduce_gate(plan, cases, runs, root):
         and lanes[authentic]["eligible"]
         and case["route"] == "autoclaw-direct"
         and case["origin"] == "authorized-redacted"
-        and 2500 <= case["upstreamChunks"] <= 3500,
+        and 2700 <= case["upstreamChunks"] <= 3300
+        and case["usageSource"] == "reported"
+        and type(case["outputTokens"]) is int
+        and case["outputTokens"] > 0,
         "missing eligible authentic redacted ~3k-chunk AutoClaw direct fixture",
     )
     redaction = receipt(
@@ -619,33 +679,80 @@ def reduce_gate(plan, cases, runs, root):
             "reportedUnbufferedTokensVerified": True,
         },
     )
-    artifact(root, redaction["authorizedIntakeEvidence"])
+    provenance = case["provenance"]
+    approval = redaction["authorizedIntakeEvidence"]
+    egress = redaction["effectiveEgressEvidence"]
     require(
-        any(c["route"] == "chat-responses" for c in cases.values()),
-        "missing Chat→Responses golden",
+        provenance["effectiveEgress"] == "direct"
+        and provenance["approvalSha256"] == approval["sha256"]
+        and provenance["egressEvidenceSha256"] == egress["sha256"],
+        "redacted intake provenance hash mismatch",
     )
-    for tier in (200, 3000):
-        require(
-            any(
-                c["promptBytes"] >= 250000
-                and c["outputTokens"] == tier
-                and c["usageSource"] == "reported"
-                for c in cases.values()
-            ),
-            f"missing 250 KB × {tier} token golden",
-        )
+    intake_path = artifact(root, approval)
+    intake = read_json(intake_path)
+    artifact(root, egress)
+    require(
+        intake["schemaVersion"] == 1
+        and intake["effectiveEgress"] == "direct"
+        and intake["redactionReviewed"] is True
+        and intake["origin"] == "authorized-redacted"
+        and re.fullmatch(r"[A-Za-z0-9._-]{1,120}", intake["approvalRef"])
+        and intake["approvalRef"] == provenance["approvalRef"]
+        and intake["usageSource"] == "reported"
+        and intake["egressEvidenceSha256"] == egress["sha256"]
+        and all(
+            intake[field]["sha256"] == case[field]["sha256"]
+            and intake[field]["bytes"] == case[field]["bytes"]
+            for field in ("upstream", "chunks")
+        ),
+        "redacted intake/fixture identity mismatch",
+    )
+    for route in ("autoclaw-direct", "chat-responses"):
+        for tier in (200, 3000):
+            require(
+                any(
+                    c["route"] == route
+                    and c["purpose"] == "measure"
+                    and c["expectedStatus"] == 200
+                    and c["promptBytes"] >= 250000
+                    and c["outputTokens"] == tier
+                    and c["usageSource"] == "reported"
+                    for c in cases.values()
+                ),
+                f"missing {route} 250 KB × {tier} token golden",
+            )
     require(
         oracle["queueAndProtocolEdgeCasesVerified"] is True
-        and any(
-            c.get("purpose") == "queue" and c.get("expectedStatus") == 429
-            for c in cases.values()
-        )
-        and any(c.get("purpose") == "edge" for c in cases.values()),
+        and REQUIRED_EDGE_CASES <= cases.keys()
+        and cases["autoclaw-queue"].get("expectedStatus") == 429
+        and cases["autoclaw-queue"].get("purpose") == "queue"
+        and all(
+            cases[k].get("purpose") == "edge"
+            for k in REQUIRED_EDGE_CASES - {"autoclaw-queue"}
+        ),
         "missing queue/protocol edge golden evidence",
     )
+    divergences = sorted(
+        k for k, c in cases.items() if c.get("comparison") == "spec-single-done"
+    )
+    require(
+        cases.get("autoclaw-duplicate-done-edge", {}).get("comparison")
+        == "spec-single-done",
+        "missing required duplicate-DONE Spec divergence witness",
+    )
     checks = {
-        "semantic_goldens": decision(passed == tests, passed=passed, required=tests)
+        "semantic_goldens": decision(
+            golden_outcome == "pass" and passed == tests,
+            passed=passed,
+            required=tests,
+            knownSpecDivergences=divergences,
+        )
     }
+    if divergences:
+        checks["semantic_goldens"]["status"] = "INDETERMINATE"
+        checks["semantic_goldens"]["reason"] = (
+            "known unresolved Node/Spec difference is not exact semantic parity"
+        )
     for mode in REPLAY:
         # Conservative: all repeats must meet the strict threshold, never the fastest repeat alone.
         upper = max(s["cpuUsPerToken"] for s in runs[authentic, mode])
@@ -730,10 +837,18 @@ def reduce_gate(plan, cases, runs, root):
     return checks
 
 
+def overall_status(errors, checks):
+    statuses = {item["status"] for item in checks.values()}
+    if errors or not statuses or "INDETERMINATE" in statuses:
+        return "INDETERMINATE"
+    return "FAIL" if "FAIL" in statuses else "PASS"
+
+
 def evaluate(path, evidence, plan, cases, rounds, seed):
     runs = {}
     errors = []
     expected = set()
+    hierarchy = None
     for job in jobs(plan, cases, rounds, seed, sha_file(path)):
         run_dir = evidence_path(evidence, job)
         expected.add(run_dir.name)
@@ -743,6 +858,12 @@ def evaluate(path, evidence, plan, cases, rounds, seed):
                 "nonlocal run directory",
             )
             samples = observation(run_dir, job, cases)
+            if hierarchy is None:
+                hierarchy = samples["effectiveCgroupHierarchy"]
+            require(
+                samples["effectiveCgroupHierarchy"] == hierarchy,
+                "effective cgroup hierarchy differs across compared jobs",
+            )
             runs.setdefault((job["case"], job["variant"]), []).append(
                 {"round": job["round"], **samples}
             )
@@ -761,13 +882,7 @@ def evaluate(path, evidence, plan, cases, rounds, seed):
             checks = reduce_gate(plan, cases, runs, path.parent)
         except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
             errors.append(f"review evidence: {error}")
-    status = (
-        "INDETERMINATE"
-        if errors
-        else "FAIL"
-        if any(c["status"] == "FAIL" for c in checks.values())
-        else "PASS"
-    )
+    status = overall_status(errors, checks)
     return {
         "status": status,
         "action": "ELIGIBLE_FOR_OPERATOR_REVIEW" if status == "PASS" else "STOP",

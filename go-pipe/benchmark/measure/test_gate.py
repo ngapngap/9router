@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from fractions import Fraction
 from pathlib import Path
+from unittest.mock import patch
 
 import gate
 
@@ -42,6 +43,13 @@ class GateChecks(unittest.TestCase):
                     "promptBytes": 1,
                     "outputTokens": None,
                 },
+                "autoclaw-duplicate-done-edge": {
+                    "route": "autoclaw-direct",
+                    "purpose": "edge",
+                    "comparison": "spec-single-done",
+                    "promptBytes": 1,
+                    "outputTokens": None,
+                },
                 "autoclaw-edge": {
                     "route": "autoclaw-direct",
                     "purpose": "edge",
@@ -50,6 +58,28 @@ class GateChecks(unittest.TestCase):
                 },
             }
         )
+        for case_id in gate.REQUIRED_EDGE_CASES - self.cases.keys():
+            self.cases[case_id] = {
+                "purpose": "edge",
+                "route": "autoclaw-direct",
+                "promptBytes": 1,
+                "outputTokens": None,
+            }
+        for case in self.cases.values():
+            if "purpose" not in case:
+                case.update(purpose="measure", expectedStatus=200)
+        for case_id, route, tier in (
+            ("autoclaw-200", "autoclaw-direct", 200),
+            ("chat-responses-3000", "chat-responses", 3000),
+        ):
+            self.cases[case_id] = {
+                "route": route,
+                "purpose": "measure",
+                "expectedStatus": 200,
+                "outputTokens": tier,
+                "usageSource": "reported",
+                "promptBytes": 250000,
+            }
         refs = {variant: f"git:{index:040x}" for index, variant in enumerate(gate.ALL)}
         fixtures = "1" * 64
         profile = {"nodeCoalesceUs": 3000}
@@ -65,6 +95,28 @@ class GateChecks(unittest.TestCase):
             "measureFullMix": True,
         }
         proof = self.evidence("example", {"notActualEvidence": True})
+        captured = {"sha256": "6" * 64, "bytes": 50}
+        self.cases[self.auth].update(upstream=captured, chunks=captured)
+        intake = self.evidence(
+            "approved-redacted.json",
+            {
+                "schemaVersion": 1,
+                "effectiveEgress": "direct",
+                "redactionReviewed": True,
+                "origin": "authorized-redacted",
+                "approvalRef": "unit-only",
+                "usageSource": "reported",
+                "egressEvidenceSha256": proof["sha256"],
+                "upstream": captured,
+                "chunks": captured,
+            },
+        )
+        self.cases[self.auth]["provenance"] = {
+            "effectiveEgress": "direct",
+            "approvalRef": "unit-only",
+            "approvalSha256": intake["sha256"],
+            "egressEvidenceSha256": proof["sha256"],
+        }
         self.plan["review"] = {
             "authenticCase": self.auth,
             "parity": self.review(
@@ -108,7 +160,8 @@ class GateChecks(unittest.TestCase):
                 fixture=self.cases[self.auth],
                 redactionVerified=True,
                 reportedUnbufferedTokensVerified=True,
-                authorizedIntakeEvidence=proof,
+                authorizedIntakeEvidence=intake,
+                effectiveEgressEvidence=proof,
             ),
             "projection": self.review(
                 "projection",
@@ -148,11 +201,39 @@ class GateChecks(unittest.TestCase):
         )
 
     def reduce(self):
-        return gate.reduce_gate(self.plan, self.cases, self.runs, self.root)
+        with patch.object(gate, "verify_parity", return_value=(20, 20, "pass")):
+            return gate.reduce_gate(self.plan, self.cases, self.runs, self.root)
+
+    def test_receipt_declared_counts_do_not_substitute_for_machine_evidence(self):
+        with self.assertRaises(KeyError):
+            gate.reduce_gate(self.plan, self.cases, self.runs, self.root)
+
+    def test_each_required_tier_on_each_route(self):
+        del self.cases["chat-responses-3000"]
+        with self.assertRaisesRegex(gate.Invalid, "chat-responses 250 KB × 3000"):
+            self.reduce()
+
+    def test_intake_hash_must_match_provenance(self):
+        self.cases[self.auth]["provenance"]["approvalSha256"] = "0" * 64
+        # Keep outer review consistent; inner intake pin itself is the defect.
+        red = self.plan["review"]["redaction"]
+        data = gate.read_json(self.root / red["file"])
+        data["fixture"] = self.cases[self.auth]
+        self.plan["review"]["redaction"] = self.evidence(red["file"], data)
+        with self.assertRaisesRegex(gate.Invalid, "provenance hash mismatch"):
+            self.reduce()
 
     def test_inclusive_speed_coverage_and_full_mix_boundaries(self):
         checks = self.reduce()
-        self.assertTrue(all(v["status"] == "PASS" for v in checks.values()))
+        self.assertTrue(
+            all(
+                v["status"] == "PASS"
+                for k, v in checks.items()
+                if k != "semantic_goldens"
+            )
+        )
+        self.assertEqual(checks["semantic_goldens"]["status"], "INDETERMINATE")
+        self.assertEqual(gate.overall_status([], checks), "INDETERMINATE")
         self.assertEqual(checks["full_mix"]["upperVsCoalesced"], Fraction(2, 5))
         self.assertEqual(
             checks["eligible_cpu_coverage"]["lowerBaselineCpuShare"], Fraction(3, 5)
