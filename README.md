@@ -10,6 +10,11 @@ The analysis helpers and offline contract tests can be used without the serving 
 - [Node fixture diagnostic](go-pipe/benchmark/measure/adapter/node-fixture-diagnostic.md): actual HTTP read sizes and hashes from synthetic loopback traffic, not app serving or DB/IPC evidence.
 - [Segmented replay and persistent synthetic worker](go-pipe/benchmark/cmd/pipereplay/README.md): pure and Unix socket modes plus a bounded serial stdio protocol. The worker pins its synthetic inputs at startup and reports actual replay facts; it does not isolate the two socket peers, run the gate, or produce a qualifying observation. The [offline collector](go-pipe/benchmark/measure/replay/README.md) is a separate one-shot evidence checker, not a persistent-worker runner.
 
+## Run from a clean checkout
+
+- [Three-way HTTP fixture comparator](go-pipe/benchmark/measure/neutral-comparator/README.md): `node go-pipe/benchmark/measure/neutral-comparator/comparator.mjs`. Node 22+ and local Go; runs two public fixtures through three real HTTP lanes with a private Go Unix-socket hop and verifies stream bytes and file-backed accounting. This is a separate, synthetic comparison track, not the original gate.
+- [Pure and split-PID replay](go-pipe/benchmark/measure/replay/OFFLINE.md): `python3 go-pipe/benchmark/measure/replay/run-offline.py --output "$HOME/gate72-replay-001"`. Linux, Python 3.11+ and local Go 1.22+ or a trusted SHA-pinned Linux binary. The output directory must be new; it contains `wall-diagnostics.json` on success.
+
 ## Gate status: not run
 
 Code still needs vetted comparable serving source pins, real builds for all three variants, supported fixture transport and application instrumentation, a real supervisor backend, and gate-integrated replay with separately counted serving workers. The historical application pins are not suitable for this export's build scope. The Linux host operator must provide sanctioned containment and prearranged placement, and an independent reviewer must verify the builds, instrumentation, sandbox and exact plan. No full-request results, CPU results, `buildReceipt`, or sandbox approvals are supplied. Do not invoke `gate.py run` with this export alone.
