@@ -102,11 +102,12 @@ function createNoOpLogger() {
  * @param {string} sourceFormat - Source format from client (claude, openai, etc.)
  * @param {string} targetFormat - Target format to provider (antigravity, gemini-cli, etc.)
  * @param {string} model - Model name
+ * @param {boolean} disabled - disable raw logging for authenticated private ingress
  * @returns {Promise<object>} Promise that resolves to logger object with methods to log each stage
  */
-export async function createRequestLogger(sourceFormat, targetFormat, model) {
-  // Return no-op logger if logging is disabled
-  if (!LOGGING_ENABLED) {
+export async function createRequestLogger(sourceFormat, targetFormat, model, disabled = false) {
+  // Always avoid raw request/response logs for the private ingress path.
+  if (!LOGGING_ENABLED || disabled) {
     return createNoOpLogger();
   }
   
