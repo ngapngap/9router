@@ -14,7 +14,7 @@ All inputs and outputs must be trusted local paths in disposable, access-restric
 
 Manifest v1 uses `cases[].{id,route,origin,purpose,usageSource,outputTokens,promptBytes,contentFrames,upstreamChunks,expectedStatus,request,upstream,chunks}`. File descriptors are `{file,sha256,bytes}`. `chunks` is a list of positive byte lengths over `upstream` without changing the bytes. Token totals are positive reported completion counts or `null` when absent/estimated; `contentFrames` is independent of both tokens and `upstreamChunks`. Replays that read arbitrary file blocks or ignore the lengths/gaps are useful diagnostics but do not reproduce captured upstream chunk segmentation/timing. The fixture contains no delays; a timing adapter needs its own approved schedule and evidence.
 
-Only `autoclaw-duplicate-done-edge` carries `comparison: "spec-single-done"`. Retained Node forwards both upstream `[DONE]` lines; its flag prevents adding a third at EOF, whereas the spec requires Go to emit one. The tool preserves both captured Node frames and records the comparison mode in `goldens.json`. This is an unresolved diagnostic witness, not exact Node parity or a gate waiver. It must never enter the timed mix.
+`autoclaw-duplicate-done-edge` is a required ordinary parity case: two upstream `[DONE]` frames, one byte-preserved `[DONE]` sentinel in the current Node capture, and matching Go semantics. The entire Node wire is retained without normalization. Historical manifests and goldens carrying `comparison: "spec-single-done"` cannot be reused as current evidence. This edge case is not part of the timed mix.
 
 ### Optional authorized redacted AutoClaw input
 
@@ -33,13 +33,14 @@ Supply ~3,000 upstream chunks (accepted range 2,700–3,300) and real reported o
 
 ## Capture Node wire and raw usage later
 
-Use the immutable post-P1 source pin `f8e2f10622151c30a19ab53e4111f8b6b3daab6b` in a separate clean checkout with approved local dependencies. This Node source pin is an oracle candidate, **not** an assertion that it contains the operator's coalescing patch, nor a GĐ0a image gate result. Run the required targeted P1 Vitest files from that exact checkout with disposable state and no production credentials or network access. For an approved offline Linux shell with already installed dependencies, for example, from that checkout's `tests/` directory:
+Use the immutable post-P1 + DONE-dedup source pin `15e4e8d74f571d433b42c2b8ce4c128e43235f31` in a separate clean checkout with approved local dependencies. Earlier Node captures and regression receipts tied to `f8e2f10622151c30a19ab53e4111f8b6b3daab6b` are historical only. The current pin is **not** an assertion that it contains the operator's coalescing patch, nor a GĐ0a image gate result. Run the targeted P1 and DONE regressions from that exact checkout with disposable state and no production credentials or network access. For an approved offline Linux shell with already installed dependencies, for example, from that checkout's `tests/` directory:
 
 ```sh
 DATA_DIR="$DISPOSABLE_TEST_DIR" MODEL_CATALOG_SYNC=off \
 DISABLE_BACKGROUND_TOKEN_REFRESH=1 DISABLE_POINTS_RECHECK=1 \
 ./node_modules/.bin/vitest run --reporter=json --outputFile="$ABS_RECEIPT_DIR/p1.json" \
-  unit/autoclaw-queue-refusal.test.js unit/autoclaw-attempt-refresh.test.js unit/stream-raw-accounting-53.test.js
+  unit/autoclaw-queue-refusal.test.js unit/autoclaw-attempt-refresh.test.js \
+  unit/stream-raw-accounting-53.test.js unit/passthrough-single-done.test.js
 ```
 
 After independent review, create `regression-receipt.json` beside the actual JSON report: `{schemaVersion:1,sourceRef:<exact full commit>,exitCode:0,approvalRef:<opaque approval ID>,vitestReport:{file:"p1.json",sha256:<actual hash>,bytes:<actual size>}}`. The receipt binds a reviewed report; it is not a cryptographic signature. The capture rejects wrong source, dirty source, failed/skipped required assertions, mismatched hashes and malformed shapes. Never create a placeholder or guessed receipt.

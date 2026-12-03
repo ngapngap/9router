@@ -4,10 +4,10 @@ import { register } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { captureClockMs, verifyRegressions } from "./regression-receipt.mjs";
-import { checkPrivatePath, json, loadCase, loadManifest, sha256 } from "./workload.mjs";
+import { checkPrivatePath, doneLines, duplicateDoneCaseId, json, loadCase, loadManifest, sha256 } from "./workload.mjs";
 import { assertReplayConsumed, setResponseForReplay } from "./capture-transport.mjs";
 
-const sourceRef = "f8e2f10622151c30a19ab53e4111f8b6b3daab6b";
+const sourceRef = "15e4e8d74f571d433b42c2b8ce4c128e43235f31";
 const toolsRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const [sourceDir, fixtureDir, evidenceDir, destination, ...extra] = process.argv.slice(2);
 if (!destination || extra.length) throw new Error("usage: node capture-node.mjs <post-P1-source-dir> <fixtures-dir> <regression-evidence-dir> <fresh-output-dir> (all absolute local paths)");
@@ -110,14 +110,13 @@ async function run({ item, request, frames }) {
       .find((value) => value.choices?.[0]?.delta?.content === "no reported usage");
     if (content?.id !== "chatcmpl-fixture-id-seed") throw new Error("expected repair from extend_fields.requestId");
   }
-  // Preserve the Node wire exactly even when retained Node and the one-DONE
-  // specification disagree. This witness is not ordinary semantic parity.
-  if (item.comparison === "spec-single-done" && bytes.toString("utf8").split("\n")
-    .filter((line) => /^data:\s*\[DONE\]\s*$/.test(line)).length !== 2) {
-    throw new Error(`duplicate DONE witness no longer reproduces at ${sourceRef}`);
+  // The current oracle must preserve only the first canonical sentinel. Keep
+  // every output byte, including any framing, for direct parity comparison.
+  if (item.id === duplicateDoneCaseId && (doneLines(bytes).length !== 1 || !bytes.toString("utf8").endsWith("data: [DONE]\n\n"))) {
+    throw new Error(`expected one byte-preserved DONE sentinel at ${sourceRef}`);
   }
   return { bytes, rawUsage: completions[0] ?? null, truncations, status: response.status,
-    contentType: response.headers.get("content-type"), ...(item.comparison ? { comparison: item.comparison } : {}) };
+    contentType: response.headers.get("content-type") };
 }
 
 // Pin Node's volatile event timestamps, not timers. This oracle is non-timed and

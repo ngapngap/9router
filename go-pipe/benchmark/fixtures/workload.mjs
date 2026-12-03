@@ -7,6 +7,9 @@ export const syntheticClockMs = 1_796_200_000_000;
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 export const json = (data) => Buffer.from(`${JSON.stringify(data, null, 2)}\n`);
 export const duplicateDoneCaseId = "autoclaw-duplicate-done-edge";
+export function doneLines(bytes) {
+  return bytes.toString("utf8").match(/^data:[ \t]*\[DONE\][ \t]*\r?\n/gm) ?? [];
+}
 export const manifestVersion = 1;
 const maxArtifactBytes = 16 * 1024 * 1024;
 const digest = /^[a-f0-9]{64}$/;
@@ -84,7 +87,7 @@ function synthetic(route, id, frameParts, { purpose = "measure", usageSource = "
   return {
     meta: { id, route, origin: "synthetic", purpose, usageSource, outputTokens: inspection.outputTokens, promptBytes: size,
       contentFrames: inspection.contentFrames, upstreamChunks: frames.length, expectedStatus: purpose === "queue" ? 429 : 200,
-      ...(toolNameMap ? { toolNameMap } : {}), ...(id === duplicateDoneCaseId ? { comparison: "spec-single-done" } : {}) },
+      ...(toolNameMap ? { toolNameMap } : {}) },
     request: json(requestBody(route, id, size, tools)), upstream, chunks: json(frames.map((part) => part.length)),
   };
 }
@@ -172,9 +175,10 @@ export function loadManifest(dir) {
       || !Number.isSafeInteger(item.contentFrames) || item.contentFrames < 0
       || !Number.isSafeInteger(item.upstreamChunks) || item.upstreamChunks < 1) throw new Error("invalid fixture case");
     const fixedDoneWitness = item.id === duplicateDoneCaseId;
-    if ((fixedDoneWitness ? item.comparison !== "spec-single-done" || item.origin !== "synthetic"
-      || item.purpose !== "edge" || item.route !== "autoclaw-direct" : item.comparison !== undefined)) {
-      throw new Error("invalid fixture comparison mode");
+    if (Object.hasOwn(item, "comparison") || (fixedDoneWitness && (item.origin !== "synthetic"
+      || item.purpose !== "edge" || item.route !== "autoclaw-direct" || item.expectedStatus !== 200
+      || item.usageSource !== "reported"))) {
+      throw new Error("historical fixture comparison modes are not valid for the current oracle");
     }
     if (item.origin === "authorized-redacted" && (item.route !== "autoclaw-direct" || item.purpose !== "measure"
       || item.usageSource !== "reported" || item.provenance?.effectiveEgress !== "direct"
@@ -183,6 +187,7 @@ export function loadManifest(dir) {
     }
     seen.add(item.id);
   }
+  if (!seen.has(duplicateDoneCaseId)) throw new Error(`missing required fixture: ${duplicateDoneCaseId}`);
   return { manifest, checksum: sha256(bytes) };
 }
 
@@ -191,6 +196,11 @@ export function loadCase(dir, meta) {
   const upstream = readChecked(dir, meta.upstream);
   const sizes = JSON.parse(readChecked(dir, meta.chunks));
   const inspection = inspectSSE(upstream);
+  if (meta.id === duplicateDoneCaseId && (inspection.doneCount !== 2 || inspection.dataAfterDone
+    || inspection.malformedData || !upstream.toString("utf8").endsWith("data: [DONE]\n\ndata: [DONE]\n\n")
+    || doneLines(upstream).length !== 2)) {
+    throw new Error("duplicate-DONE fixture must contain two canonical upstream sentinels with no following payload");
+  }
   if (meta.origin === "authorized-redacted" && (inspection.doneCount !== 1 || inspection.dataAfterDone || inspection.malformedData
     || meta.upstreamChunks < 2700 || meta.upstreamChunks > 3300 || inspection.contentFrames < 1)) {
     throw new Error(`invalid authorized-redacted replay boundary: ${meta.id}`);

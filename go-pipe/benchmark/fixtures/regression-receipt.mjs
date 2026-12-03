@@ -12,6 +12,13 @@ export const requiredPolicy = Object.freeze({
     "refreshes B's 401 exactly once even when concurrent account A is queued",
     "does not refresh a pay-view 403 on the current attempt",
   ],
+  "tests/unit/passthrough-single-done.test.js": [
+    "drops a duplicate [DONE] in the same upstream chunk",
+    "drops a duplicate [DONE] split across upstream chunks",
+    "keeps trailing usage and other frames in order after duplicate [DONE]",
+    "drops a duplicate [DONE] left in the EOF buffer",
+    "emits the sentinel itself when upstream never sent one",
+  ],
   "tests/unit/stream-raw-accounting-53.test.js": [
     "reports provider counts, bills raw cache-inclusive counts, and buffers only the finish frame",
     "stores and bills a labelled raw estimate while the wire carries its own buffered copy",
