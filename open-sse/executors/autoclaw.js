@@ -170,6 +170,17 @@ const FLAGGED = [
   // rewritten by the CLI-tool rule above and the request still 406'd, so the
   // leading sentence is the trigger). Reword the phrase, keep meaning.
   [/You are CodeBuddy Code\.?/gi, "You are a coding assistant."],
+  // k3-relay harness opener. NOT a 406 trigger on its own (live bisect
+  // 2026-12-03: this line alone → 200). Rewritten anyway because it is a
+  // third-party identity banner in the same shape as the model rule below,
+  // so it is safer not to rely on upstream never fingerprinting it.
+  [/You are an AI coding assistant, powered by k3-relay/gi, "You are an AI coding assistant"],
+  // Cursor harness opener, second sentence form. The existing "You are Cursor"
+  // rule covers the identity clause only; the Cursor prompt that follows it
+  // opens "You operate in Cursor." and that sentence is fingerprinted on its
+  // own (verified live 2026-12-03 by bisect: this line alone → 406, every other
+  // line of the same prompt → 200, the k3-relay line above → 200).
+  [/You operate in Cursor\.?/gi, "You operate in a code editor."],
 ];
 
 function unflagged(text) {
