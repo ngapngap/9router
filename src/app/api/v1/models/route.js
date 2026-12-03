@@ -12,6 +12,7 @@ import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { discoverCompatibleModels, usesPrivateCompatibleDiscovery } from "@/lib/network/compatibleModelDiscovery.js";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
@@ -61,8 +62,8 @@ const parseOpenAIStyleModels = (data) => {
   return data?.data || data?.models || data?.results || [];
 };
 
-// Header sent by fetchCompatibleModelIds to detect cross-instance /models fetches
-// and break recursive loops between 9router instances connected to each other.
+// Legacy hint for older peers and the standard Node lane. It is not a
+// credential and the canary's recursion guard does not depend on receiving it.
 const INTERNAL_MODELS_FETCH_HEADER = "x-9r-internal-models-fetch";
 
 // LLM kind sentinel — combos/models with no explicit kind default to LLM
@@ -124,16 +125,16 @@ async function fetchCompatibleModelIds(connection) {
     return [];
   }
 
-  let timeoutId;
-  try {
-    const controller = new AbortController();
-    timeoutId = setTimeout(() => controller.abort(), 5000);
+  const privateDiscovery = usesPrivateCompatibleDiscovery();
+  const fetchModels = async (signal) => {
+    const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+    if (privateDiscovery && signal.aborted) return [];
     const response = await proxyAwareFetch(url, {
       method: "GET",
       headers: { ...headers, [INTERNAL_MODELS_FETCH_HEADER]: "1" },
       cache: "no-store",
-      signal: controller.signal,
-    }, await resolveConnectionProxyConfig(connection.providerSpecificData || {}));
+      signal,
+    }, proxyConfig);
 
     if (!response.ok) return [];
 
@@ -147,6 +148,15 @@ async function fetchCompatibleModelIds(connection) {
           .filter((modelId) => typeof modelId === "string" && modelId.trim() !== "")
       )
     );
+  };
+
+  if (privateDiscovery) return discoverCompatibleModels(url, fetchModels);
+
+  // Preserve the standard Node timeout and remote fetch behavior.
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 5000);
+  try {
+    return await fetchModels(controller.signal);
   } catch {
     return [];
   } finally {
@@ -217,9 +227,7 @@ function comboSeatLimits(combo, combosByName, visiting = new Set()) {
  * @param {string[]} kindFilter - List of service kinds to include (e.g. ["llm"], ["webSearch","webFetch"]).
  */
 export async function buildModelsList(kindFilter, options = {}) {
-  // When this header is present, the /v1/models request came from another
-  // 9router instance's fetchCompatibleModelIds — skip dynamic fetch to break
-  // cross-instance recursive loops.
+  // Retain the standard Node lane's legacy discovery-only opt-out.
   const skipDynamicFetch = options.skipDynamicFetch === true;
   let connections = [];
   try {
@@ -560,8 +568,8 @@ export async function OPTIONS() {
  */
 export async function GET(request) {
   try {
-    // Detect cross-instance recursive /models fetch (another 9router fetching our /models)
-    const skipDynamicFetch = request?.headers?.get(INTERNAL_MODELS_FETCH_HEADER) === "1";
+    const skipDynamicFetch = !usesPrivateCompatibleDiscovery() &&
+      request?.headers?.get(INTERNAL_MODELS_FETCH_HEADER) === "1";
     const data = await filterModelsListForKey(
       await getKeyAccessContext(request),
       await buildModelsList([LLM_KIND], { skipDynamicFetch })

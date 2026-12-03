@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   getConnection: vi.fn(), getConnections: vi.fn(), getCombos: vi.fn(), getCustomModels: vi.fn(), getModelAliases: vi.fn(),
@@ -34,6 +34,12 @@ beforeEach(() => {
   mocks.getDisabledModels.mockResolvedValue({});
   mocks.resolveProxy.mockResolvedValue(proxy);
   mocks.filterKeys.mockImplementation(async (_context, models) => models);
+});
+
+const privateDiscoveryKey = Symbol.for("9router.compatibleModelDiscovery.privateIngress");
+afterEach(() => {
+  delete globalThis[privateDiscoveryKey];
+  vi.unstubAllEnvs();
 });
 
 async function fetchProvider(connection) {
@@ -129,7 +135,21 @@ describe("v1 retained models", () => {
     expect(mocks.resolveKiro).not.toHaveBeenCalled();
   });
 
-  it("keeps API-key model filtering on the public GET handler", async () => {
+  it("preserves standard Node compatible fetch even when its target matches the configured base", async () => {
+    vi.stubEnv("BASE_URL", "https://legacy.invalid");
+    mocks.getConnections.mockResolvedValue([{
+      id: "legacy", provider: "openai-compatible-legacy", apiKey: "legacy-key",
+      providerSpecificData: { baseUrl: "https://legacy.invalid/v1", prefix: "legacy" },
+    }]);
+    mocks.proxyFetch.mockResolvedValueOnce(json({ data: [{ id: "discovered" }] }));
+    const response = await getV1Models(new Request("http://localhost/v1/models"));
+    expect((await response.json()).data.map((model) => model.id)).toContain("legacy/discovered");
+    expect(mocks.proxyFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps API-key model filtering and the standard Node legacy discovery hint", async () => {
+    // An inherited Next origin alone does not select the canary policy.
+    vi.stubEnv("__NEXT_PRIVATE_ORIGIN", "http://localhost:20128");
     mocks.keyContext.mockResolvedValueOnce({ key: "scoped-key" });
     mocks.filterKeys.mockResolvedValueOnce([{ id: "permitted" }]);
     const response = await getV1Models(new Request("http://localhost/v1/models", { headers: { "x-9r-internal-models-fetch": "1" } }));
@@ -137,6 +157,64 @@ describe("v1 retained models", () => {
     expect(mocks.keyContext).toHaveBeenCalled();
     expect(mocks.filterKeys.mock.calls[0][0]).toEqual({ key: "scoped-key" });
     expect(mocks.resolveKiro).not.toHaveBeenCalled();
+  });
+});
+
+describe("v1 compatible discovery on private ingress", () => {
+  const compatible = (provider, baseUrl) => ({
+    id: provider,
+    provider,
+    apiKey: "provider-key",
+    providerSpecificData: { baseUrl, prefix: "custom", proxyPoolId: "pool-1" },
+  });
+  beforeEach(() => {
+    globalThis[privateDiscoveryKey] = true;
+    vi.stubEnv("BASE_URL", "https://public-gateway.invalid");
+    vi.stubEnv("__NEXT_PRIVATE_ORIGIN", "http://localhost:20128");
+    vi.stubEnv("HOSTNAME", "gateway-host");
+  });
+
+  it("uses local custom models and aliases without resolving proxy or dialing known self", async () => {
+    mocks.getConnections.mockResolvedValue([compatible("openai-compatible-custom", "https://public-gateway.invalid/api/v1")]);
+    mocks.getCustomModels.mockResolvedValue([{ id: "local", providerAlias: "custom" }]);
+    mocks.getModelAliases.mockResolvedValue({ chosen: "custom/mapped" });
+    const response = await getV1Models(new Request("http://localhost/v1/models"));
+    expect(response.status).toBe(200);
+    expect((await response.json()).data.map((model) => model.id)).toEqual(expect.arrayContaining(["custom/local", "custom/mapped"]));
+    expect(mocks.resolveProxy).not.toHaveBeenCalled();
+    expect(mocks.proxyFetch).not.toHaveBeenCalled();
+  });
+
+  it("cuts reentrant alias discovery when no recursion header is received", async () => {
+    const conn = compatible("openai-compatible-custom", "https://unconfigured-alias.invalid/v1");
+    mocks.getConnections.mockResolvedValue([conn]);
+    mocks.getCustomModels.mockResolvedValue([{ id: "local", providerAlias: "custom" }]);
+    let nestedBody;
+    mocks.proxyFetch.mockImplementationOnce(async () => {
+      nestedBody = await (await getV1Models(new Request("http://localhost/v1/models"))).json();
+      return json(nestedBody);
+    });
+    const response = await getV1Models(new Request("http://localhost/v1/models"));
+    expect(response.status).toBe(200);
+    expect(nestedBody.data.map((model) => model.id)).toContain("custom/local");
+    expect(mocks.proxyFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores unverified control headers while preserving normal remote auth and proxy policy", async () => {
+    const conn = compatible("anthropic-compatible-custom", "https://external.invalid/v1");
+    mocks.getConnections.mockResolvedValue([conn]);
+    mocks.proxyFetch.mockResolvedValueOnce(json({ data: [{ id: "remote" }] }));
+    const response = await getV1Models(new Request("http://localhost/v1/models", { headers: {
+      host: "external.invalid",
+      "x-forwarded-host": "external.invalid",
+      "x-9r-internal-models-fetch": "1",
+    } }));
+    expect(response.status).toBe(200);
+    expect((await response.json()).data.map((model) => model.id)).toContain("custom/remote");
+    expect(mocks.resolveProxy).toHaveBeenCalledWith(conn.providerSpecificData);
+    expect(mocks.proxyFetch).toHaveBeenCalledWith("https://external.invalid/v1/models", expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: "Bearer provider-key", "x-api-key": "provider-key", "x-9r-internal-models-fetch": "1" }),
+    }), proxy);
   });
 });
 

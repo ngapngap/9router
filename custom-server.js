@@ -272,6 +272,7 @@ async function startPrivate(config, privatePeer) {
   const hostname = "localhost";
   process.env.PORT = String(port);
   process.env.__NEXT_PRIVATE_ORIGIN = `http://${hostname}:${port}`;
+  Object.defineProperty(globalThis, Symbol.for("9router.compatibleModelDiscovery.privateIngress"), { value: true });
   const { getRequestHandlers } = require("next/dist/server/lib/start-server");
   const { ENDPOINTS, parseResolveHeaders } = await import("./src/lib/goPipe/ipcV1.mjs");
   const server = trackServer(origCreate({ maxHeaderSize: 64 * 1024, headersTimeout: 20_000,
