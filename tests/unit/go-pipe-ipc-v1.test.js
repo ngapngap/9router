@@ -71,9 +71,7 @@ describe('Go pipe IPC v1 shared vectors', () => {
       {...original, unexpected: 1}, {...original, streamMode: 'guess'},
       {...original, peekPolicy: {mode: 'codex_200', maxBytes: 1, deadlineMs: 1}},
       {...original, timeouts: {...original.timeouts, firstBodyChunkMs: 240001}},
-      {...original, upstream: {...original.upstream, headers: {'proxy-authorization': 'secret'}}},
-      {...original, upstream: {...original.upstream, headers: {'X-9R-Secret': 'secret'}}},
-      {...original, upstream: {...original.upstream, headers: {'content-type': 'application/json\n'}}},
+      ...fixture.invalidUpstreamHeaders.map((headers) => ({...original, upstream: {...original.upstream, headers}})),
       {...original, normalization: {...original.normalization, customToolNames: null}},
     ]) expect(() => validatePipeSpec(bad)).toThrow(PipeContractError);
   });

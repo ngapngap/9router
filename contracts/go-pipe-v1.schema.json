@@ -63,20 +63,20 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
-      "pattern": "^[A-Za-z0-9._:/-]+$",
+      "pattern": "^[A-Za-z0-9._:/-]+$(?![\\s\\S])",
       "x-maxUtf8Bytes": 128
     },
     "eventId": {
       "type": "string",
       "minLength": 1,
       "maxLength": 384,
-      "pattern": "^[A-Za-z0-9._:/-]+$",
+      "pattern": "^[A-Za-z0-9._:/-]+$(?![\\s\\S])",
       "x-maxUtf8Bytes": 384
     },
     "path": {
       "type": "string",
       "maxLength": 4096,
-      "pattern": "^/(?!/)(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%(?![01][0-9A-Fa-f]|[27][fF]|5[cC])[0-9A-Fa-f]{2})*$",
+      "pattern": "^/(?!/)(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%(?![01][0-9A-Fa-f]|[27][fF]|5[cC])[0-9A-Fa-f]{2})*$(?![\\s\\S])",
       "not": {
         "pattern": "/(?:\\.|%2[eE]){1,2}(?:/|$)"
       }
@@ -84,7 +84,7 @@
     "query": {
       "type": "string",
       "maxLength": 8192,
-      "pattern": "^(?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*$"
+      "pattern": "^(?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*$(?![\\s\\S])"
     },
     "format": {
       "enum": [
@@ -119,14 +119,14 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
-          "pattern": "^[A-Za-z0-9._:/-]+$",
+          "pattern": "^[A-Za-z0-9._:/-]+$(?![\\s\\S])",
           "x-maxUtf8Bytes": 64
         },
         "model": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+          "pattern": "^[^\\x00-\\x1f\\x7f]*$(?![\\s\\S])",
           "x-maxUtf8Bytes": 256
         },
         "connectionId": {
@@ -189,7 +189,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 4096,
-          "pattern": "^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:[/?][^#\\\\\\s]*)?$",
+          "pattern": "^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:[/?][^#\\\\\\s]*)?$(?![\\s\\S])",
           "x-maxUtf8Bytes": 4096,
           "$comment": "Codecs enforce structural path, percent-escape, authority and port bounds; concrete allowed origins/DNS/IP and TLS are transport policy."
         },
@@ -201,7 +201,7 @@
           "maxProperties": 48,
           "propertyNames": {
             "maxLength": 64,
-            "pattern": "^[!#$%&'*+.^_`|~0-9a-z-]+$",
+            "pattern": "^[!#$%&'*+.^_`|~0-9a-z-]+$(?![\\s\\S])",
             "not": {
               "pattern": "^(?:x-9r-|x-forwarded-|(?:connection|proxy-connection|keep-alive|proxy-authenticate|proxy-authorization|te|trailer|transfer-encoding|upgrade|http2-settings|host|content-length|forwarded|x-real-ip)$)"
             }
@@ -209,7 +209,7 @@
           "additionalProperties": {
             "type": "string",
             "maxLength": 8192,
-            "pattern": "^[\\x20-\\x7e]*$"
+            "pattern": "^[\\x20-\\x7e]*$(?![\\s\\S])"
           }
         }
       }
@@ -266,7 +266,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+            "pattern": "^[^\\x00-\\x1f\\x7f]*$(?![\\s\\S])",
             "x-maxUtf8Bytes": 128,
             "not": {
               "enum": [
@@ -280,7 +280,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+            "pattern": "^[^\\x00-\\x1f\\x7f]*$(?![\\s\\S])",
             "x-maxUtf8Bytes": 128
           }
         },
@@ -290,7 +290,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+            "pattern": "^[^\\x00-\\x1f\\x7f]*$(?![\\s\\S])",
             "x-maxUtf8Bytes": 128
           },
           "maxItems": 256,
@@ -569,7 +569,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+          "pattern": "^[^\\x00-\\x1f\\x7f]*$(?![\\s\\S])",
           "x-maxUtf8Bytes": 256
         }
       },

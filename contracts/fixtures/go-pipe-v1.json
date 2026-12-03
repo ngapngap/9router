@@ -57,6 +57,14 @@
     { "name": "keep denied after chunked or unknown upload", "bodyAction": "keep_client_body", "body": false, "retained": false, "valid": false },
     { "name": "keep cannot carry a replacement suffix", "bodyAction": "keep_client_body", "body": true, "retained": true, "valid": false }
   ],
+  "invalidUpstreamHeaders": [
+    { "content-type": "application/json\n" },
+    { "content-type": "application/json\r" },
+    { "content-type\n": "application/json" },
+    { "proxy-authorization": "redacted" },
+    { "x-9r-forged": "redacted" },
+    { "X-9R-Secret": "redacted" }
+  ],
   "invalidAckLines": [
     "{\"v\":1,\"kind\":\"usageAck\",\"eventId\":\"r1/a1/final\",\"\u005cu0065ventId\":\"r2/a2/final\"}\n",
     "{\"v\":1,\"kind\":\"usageAck\",\"EventId\":\"r1/a1/final\"}\n",

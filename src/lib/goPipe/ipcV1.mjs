@@ -71,7 +71,7 @@ export function parseResolveHeaders(headers) {
 function upstreamHeaders(value) {
   if (!plain(value)) return false;
   const entries = Object.entries(value);
-  return entries.length <= 48 && entries.every(([key, val]) => key.length <= 64 && HEADER_NAME.test(key) && !BLOCKED_HEADERS.has(key) && !key.startsWith('x-9r-') && !key.startsWith('x-forwarded-') && typeof val === 'string' && /^[\x20-\x7e]*$/.test(val) && val.length <= 8192);
+  return entries.length <= 48 && entries.every(([key, val]) => key.length <= 64 && HEADER_NAME.test(key) && !BLOCKED_HEADERS.has(key) && !key.startsWith('x-9r-') && !key.startsWith('x-forwarded-') && typeof val === 'string' && !/[^\x20-\x7e]/.test(val) && val.length <= 8192);
 }
 
 // Structural URL validation is not the direct transport's origin/DNS/IP authorization.

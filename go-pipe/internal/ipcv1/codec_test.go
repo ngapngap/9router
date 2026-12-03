@@ -29,7 +29,8 @@ type vectors struct {
 		Name, BodyAction      string
 		Body, Retained, Valid bool
 	}
-	InvalidAckLines []string
+	InvalidAckLines        []string
+	InvalidUpstreamHeaders []map[string]string
 }
 
 func fixture(t *testing.T) vectors {
@@ -137,6 +138,24 @@ func TestBoundedFrameAndPartialHTTPBody(t *testing.T) {
 	r := io.MultiReader(bytes.NewReader(wire), cutBody{})
 	if _, _, err := DecodePipeFrame(r, false); !errors.Is(err, ErrPartial) {
 		t.Fatalf("accepted partial transport: %v", err)
+	}
+}
+
+func TestSharedInvalidUpstreamHeaders(t *testing.T) {
+	v := fixture(t)
+	for i, headers := range v.InvalidUpstreamHeaders {
+		spec := v.PipeSpec
+		spec.Upstream.Headers = headers
+		meta, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := DecodePipeFrame(bytes.NewReader(rawFrame(meta, nil)), false); err == nil {
+			t.Fatalf("accepted invalid upstream headers for vector %d", i)
+		}
+		if _, err := EncodePipeFrame(spec, nil, false); err == nil {
+			t.Fatalf("encoded invalid upstream headers for vector %d", i)
+		}
 	}
 }
 
