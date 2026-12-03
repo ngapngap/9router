@@ -1,3 +1,8 @@
+# v0.5.124 (2026-12-03)
+
+## Fixes
+- **AutoClaw**: rewrite the Cursor harness opener `You operate in Cursor.` — upstream fingerprints this second sentence on its own and answers HTTP 406 with an empty body. The existing `You are Cursor` rule only covered the identity clause, so Cursor-style prompts whose line reads `You operate in Cursor.` went upstream untouched and every account 406'd (45/45 requests from one k3-relay client, all accounts). Live bisect isolated the exact sentence: this line alone 406, every other line of the same prompt 200. Reworded to `You operate in a code editor.` (live-verified: unrewritten 406, rewritten 200). The third-party `powered by k3-relay` identity banner is rewritten as well — not a trigger today, but the same shape as the model banner rule
+
 # v0.5.122 (2026-12-02)
 
 ## Features
