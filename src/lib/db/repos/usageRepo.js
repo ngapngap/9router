@@ -352,7 +352,7 @@ function writePipeRequestDetail(db, entry, config) {
 
 // Invoked only by the validated private usage route. Unlike saveRequestUsage,
 // this method rejects on a failed transaction; the peer must retain its batch.
-export async function persistPipeUsageBatch(events) {
+export async function persistPipeUsageBatch(events, observeCommit) {
   const entries = events.map(pipeUsageEntry);
   const db = await getAdapter();
   const { getObservabilityConfig } = await import("./requestDetailsRepo.js");
@@ -373,6 +373,9 @@ export async function persistPipeUsageBatch(events) {
   // existing setting before returning so the ordinary Node writer is unchanged.
   const previousSync = db.get("PRAGMA synchronous").synchronous;
   if (![0, 1, 2, 3].includes(previousSync)) throw new Error("invalid_sqlite_synchronous");
+  if (observeCommit && (typeof observeCommit !== "function" || db.raw?.isTransaction !== false)) {
+    throw new Error("offline_observer_requires_outermost_native_sqlite_transaction");
+  }
   let inserted;
   try {
     db.exec("PRAGMA synchronous = FULL");
@@ -411,6 +414,15 @@ export async function persistPipeUsageBatch(events) {
     });
   } finally {
     db.exec(`PRAGMA synchronous = ${previousSync}`);
+  }
+  if (observeCommit) {
+    if (db.raw.isTransaction !== false) throw new Error("offline_observer_transaction_still_active");
+    const insertedIds = new Set(inserted.map(({ eventId }) => eventId));
+    const distinct = new Map(entries.map((entry) => [entry.eventId, entry]));
+    observeCommit([...distinct.values()].map(({ requestId, attemptId, eventId, factHash, tokens }) => ({
+      requestId, attemptId, eventId, factHash, input: tokens.prompt_tokens, output: tokens.completion_tokens,
+      outcome: insertedIds.has(eventId) ? "inserted" : "replayed",
+    })));
   }
   for (const entry of entries) trackPendingRequest(entry.attemptId, entry.model, entry.provider, entry.connectionId, false);
   for (const entry of inserted) pushToRing(entry);

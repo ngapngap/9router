@@ -28,6 +28,12 @@ node --test tests/unit/custom-server-private-peer.test.cjs
 node migration-smoke.mjs
 ```
 
+## Standalone on-disk accounting
+
+Run `node --test offline-accounting.test.mjs` using Node 24.12.0. This path selects the real native SQLite adapter in an owned temporary directory and executes the exported migration registry and indexes. Only database selection and resolution of the existing pricing module are scoped to this standalone package. It exercises the actual usage codec and persistence service, downstream of HTTP/UDS authorization; it does not modify or test the frontend trust boundary, import the serving application, or run the full production upgrade process. Request-details settings use the existing fallback when the full settings repository is absent.
+
+With the offline hook, the writer must complete an outermost native SQLite transaction. An independent read-only connection then verifies the marker hash and the actual usage row, and the observer syncs its bounded private ledger before acknowledging. Drain closes and reopens SQLite, checks the rows again, and returns the complete ledger only if the bound record count matches. Exact replay and new inserts are separate; malformed batches, ID collisions and rolled-back batches do not produce observations. Observer failure withholds success and poisons the session; it does not roll back a database commit that already completed. An exact replay remains idempotent. Use only synthetic IDs and disposable data. The output is deliberately not a gate evidence artifact or reviewer receipt.
+
 ## Observed results
 
 | Check | Result |
