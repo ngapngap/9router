@@ -25,7 +25,9 @@ function approvedIntake(dir) {
   const observed = inspectSSE(upstream);
   if (!Array.isArray(sizes) || sizes.length < 2700 || sizes.length > 3300 || sizes.some((n) => !Number.isSafeInteger(n) || n < 1)
     || sizes.reduce((a, n) => a + n, 0) !== upstream.length || observed.outputTokens === null || observed.queue
-    || observed.doneCount !== 1 || observed.contentFrames < 1) throw new Error("redacted intake is not a completed ~3,000-chunk SSE replay with reported output usage");
+    || observed.doneCount !== 1 || observed.dataAfterDone || observed.malformedData || observed.contentFrames < 1) {
+    throw new Error("redacted intake is not a completed ~3,000-chunk SSE replay with reported output usage before DONE");
+  }
   const id = "autoclaw-direct-redacted-3000";
   const route = "autoclaw-direct";
   return {

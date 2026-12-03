@@ -6,6 +6,7 @@ export const promptBytes = 250_000;
 export const syntheticClockMs = 1_796_200_000_000;
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 export const json = (data) => Buffer.from(`${JSON.stringify(data, null, 2)}\n`);
+export const duplicateDoneCaseId = "autoclaw-duplicate-done-edge";
 export const manifestVersion = 1;
 const maxArtifactBytes = 16 * 1024 * 1024;
 const digest = /^[a-f0-9]{64}$/;
@@ -54,6 +55,8 @@ export function inspectSSE(bytes) {
   let outputTokens = null;
   let contentFrames = 0;
   let doneCount = 0;
+  let dataAfterDone = false;
+  let malformedData = false;
   let queue = false;
   for (const frame of frames) {
     const lines = frame.split("\n");
@@ -61,15 +64,16 @@ export function inspectSSE(bytes) {
     if (!payloads.length) continue;
     const data = payloads.join("\n");
     if (data === "[DONE]") { doneCount++; continue; }
+    if (doneCount) dataAfterDone = true;
     let value;
-    try { value = JSON.parse(data); } catch { continue; } // Intentional malformed data edge.
+    try { value = JSON.parse(data); } catch { malformedData = true; continue; } // Intentional synthetic malformed-data edge.
     if (lines.some((line) => /^event:\s*zwork_queue\s*$/.test(line)) && value?.status === "queueing") queue = true;
     if (value?.choices?.some?.((choice) => typeof choice.delta?.content === "string" && choice.delta.content.length)) contentFrames++;
     const count = value?.usage?.completion_tokens;
     // Zero placeholder snapshots are not evidence of reported output for a completed turn.
     if (Number.isSafeInteger(count) && count > 0) outputTokens = count;
   }
-  return { outputTokens, contentFrames, doneCount, queue };
+  return { outputTokens, contentFrames, doneCount, dataAfterDone, malformedData, queue };
 }
 
 function synthetic(route, id, frameParts, { purpose = "measure", usageSource = "reported", tools = [], toolNameMap } = {}) {
@@ -80,7 +84,7 @@ function synthetic(route, id, frameParts, { purpose = "measure", usageSource = "
   return {
     meta: { id, route, origin: "synthetic", purpose, usageSource, outputTokens: inspection.outputTokens, promptBytes: size,
       contentFrames: inspection.contentFrames, upstreamChunks: frames.length, expectedStatus: purpose === "queue" ? 429 : 200,
-      ...(toolNameMap ? { toolNameMap } : {}) },
+      ...(toolNameMap ? { toolNameMap } : {}), ...(id === duplicateDoneCaseId ? { comparison: "spec-single-done" } : {}) },
     request: json(requestBody(route, id, size, tools)), upstream, chunks: json(frames.map((part) => part.length)),
   };
 }
@@ -136,10 +140,15 @@ export function syntheticCases() {
   ], { purpose: "edge", usageSource: "estimated" }));
   cases.push(synthetic("autoclaw-direct", "autoclaw-estimated-edge", [
     "data: {malformed}\n\n",
-    event({ id: "chat", requestId: "fixture-id-seed", model, prompt_filter_results: [],
+    event({ id: "chat", extend_fields: { requestId: "fixture-id-seed" }, model, prompt_filter_results: [],
       choices: [{ index: 0, delta: { role: "assistant", content: "no reported usage" }, content_filter_results: {} }] }),
-    chunk("chatcmpl-fixture-estimated", { tool_calls: [] }, "stop"), done, done,
+    chunk("chatcmpl-fixture-id-seed", { tool_calls: [] }, "stop"), done,
   ], { purpose: "edge", usageSource: "estimated" }));
+  const duplicate = "chatcmpl-fixture-duplicate-done";
+  cases.push(synthetic("autoclaw-direct", duplicateDoneCaseId, [
+    chunk(duplicate, { role: "assistant", content: "synthetic answer" }),
+    chunk(duplicate, {}, "stop", { usage: reported(5) }), done, done,
+  ], { purpose: "edge" }));
   const alias = "chatcmpl-fixture-direct-alias";
   cases.push(synthetic("autoclaw-direct", "autoclaw-tool-alias-edge", [
     chunk(alias, { role: "assistant" }),
@@ -162,6 +171,11 @@ export function loadManifest(dir) {
       || !Number.isSafeInteger(item.promptBytes) || item.promptBytes < 1
       || !Number.isSafeInteger(item.contentFrames) || item.contentFrames < 0
       || !Number.isSafeInteger(item.upstreamChunks) || item.upstreamChunks < 1) throw new Error("invalid fixture case");
+    const fixedDoneWitness = item.id === duplicateDoneCaseId;
+    if ((fixedDoneWitness ? item.comparison !== "spec-single-done" || item.origin !== "synthetic"
+      || item.purpose !== "edge" || item.route !== "autoclaw-direct" : item.comparison !== undefined)) {
+      throw new Error("invalid fixture comparison mode");
+    }
     if (item.origin === "authorized-redacted" && (item.route !== "autoclaw-direct" || item.purpose !== "measure"
       || item.usageSource !== "reported" || item.provenance?.effectiveEgress !== "direct"
       || !digest.test(item.provenance?.approvalSha256 ?? "") || !digest.test(item.provenance?.egressEvidenceSha256 ?? ""))) {
@@ -177,6 +191,10 @@ export function loadCase(dir, meta) {
   const upstream = readChecked(dir, meta.upstream);
   const sizes = JSON.parse(readChecked(dir, meta.chunks));
   const inspection = inspectSSE(upstream);
+  if (meta.origin === "authorized-redacted" && (inspection.doneCount !== 1 || inspection.dataAfterDone || inspection.malformedData
+    || meta.upstreamChunks < 2700 || meta.upstreamChunks > 3300 || inspection.contentFrames < 1)) {
+    throw new Error(`invalid authorized-redacted replay boundary: ${meta.id}`);
+  }
   const prompt = meta.route === "autoclaw-direct" ? request?.messages?.[0]?.content : request?.input?.[0]?.content;
   if (request.stream !== true || typeof prompt !== "string" || Buffer.byteLength(prompt) !== meta.promptBytes
     || inspection.outputTokens !== meta.outputTokens || inspection.contentFrames !== meta.contentFrames

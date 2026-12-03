@@ -14,6 +14,8 @@ All inputs and outputs must be trusted local paths in disposable, access-restric
 
 Manifest v1 uses `cases[].{id,route,origin,purpose,usageSource,outputTokens,promptBytes,contentFrames,upstreamChunks,expectedStatus,request,upstream,chunks}`. File descriptors are `{file,sha256,bytes}`. `chunks` is a list of positive byte lengths over `upstream` without changing the bytes. Token totals are positive reported completion counts or `null` when absent/estimated; `contentFrames` is independent of both tokens and `upstreamChunks`. Replays that read arbitrary file blocks or ignore the lengths/gaps are useful diagnostics but do not reproduce captured upstream chunk segmentation/timing. The fixture contains no delays; a timing adapter needs its own approved schedule and evidence.
 
+Only `autoclaw-duplicate-done-edge` carries `comparison: "spec-single-done"`. Retained Node forwards both upstream `[DONE]` lines; its flag prevents adding a third at EOF, whereas the spec requires Go to emit one. The tool preserves both captured Node frames and records the comparison mode in `goldens.json`. This is an unresolved diagnostic witness, not exact Node parity or a gate waiver. It must never enter the timed mix.
+
 ### Optional authorized redacted AutoClaw input
 
 **Synthetic replay cannot satisfy the real-trace criterion.** An operator must separately approve a completed, fully redacted AutoClaw-direct capture prepared outside this repo. Provide *only* SSE bytes, post-redaction chunk lengths, and `approved-redacted.json` using this field contract:

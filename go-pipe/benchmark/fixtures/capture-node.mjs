@@ -60,7 +60,10 @@ function upstreamSSE(frames) {
 
 async function run({ item, request, frames }) {
   const direct = item.route === "autoclaw-direct";
+  // Stream accounting uses the client request shape, not AutoClaw's rewritten
+  // upstream request or the translated Chat body of a Responses client.
   const body = structuredClone(request);
+  const requestForPreparation = structuredClone(request);
   const provider = direct ? "autoclaw" : "openai-compatible-fixture";
   const model = body.model;
   const sourceFormat = direct ? FORMATS.OPENAI : FORMATS.OPENAI_RESPONSES;
@@ -68,7 +71,7 @@ async function run({ item, request, frames }) {
   const credentials = direct ? { accessToken: "fixture.mock.signature", providerSpecificData: {} } : null;
   const startedAt = Date.now();
   const streamController = createStreamController({ provider, model });
-  const translatedBody = translateRequest(sourceFormat, targetFormat, model, body, true, credentials, provider);
+  const translatedBody = translateRequest(sourceFormat, targetFormat, model, requestForPreparation, true, credentials, provider);
   const customToolNames = translatedBody._customToolNames ?? null;
   delete translatedBody._customToolNames;
   let providerResponse = upstreamSSE(frames);
@@ -98,8 +101,23 @@ async function run({ item, request, frames }) {
   if (item.usageSource === "reported" && completions[0]?.completion_tokens !== item.outputTokens) {
     throw new Error(`unexpected raw output usage for ${item.id}`);
   }
+  if (item.usageSource === "estimated" && completions[0]?.estimated !== true) {
+    throw new Error(`expected a labelled raw estimate for ${item.id}`);
+  }
+  if (item.id === "autoclaw-estimated-edge") {
+    const content = bytes.toString("utf8").split("\n")
+      .filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)))
+      .find((value) => value.choices?.[0]?.delta?.content === "no reported usage");
+    if (content?.id !== "chatcmpl-fixture-id-seed") throw new Error("expected repair from extend_fields.requestId");
+  }
+  // Preserve the Node wire exactly even when retained Node and the one-DONE
+  // specification disagree. This witness is not ordinary semantic parity.
+  if (item.comparison === "spec-single-done" && bytes.toString("utf8").split("\n")
+    .filter((line) => /^data:\s*\[DONE\]\s*$/.test(line)).length !== 2) {
+    throw new Error(`duplicate DONE witness no longer reproduces at ${sourceRef}`);
+  }
   return { bytes, rawUsage: completions[0] ?? null, truncations, status: response.status,
-    contentType: response.headers.get("content-type") };
+    contentType: response.headers.get("content-type"), ...(item.comparison ? { comparison: item.comparison } : {}) };
 }
 
 // Pin Node's volatile event timestamps, not timers. This oracle is non-timed and
