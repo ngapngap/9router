@@ -449,10 +449,11 @@ export class AutoClawExecutor extends AutoClawExecutorBase {
     return headers;
   }
 
-  transformRequest(model, body, stream, credentials) {
+  transformRequest(model, body, stream, credentials, requestContext) {
     const transformed = super.transformRequest(model, body, stream, credentials);
     transformed.stream = true;
     const rewritten = rewriteBody(JSON.stringify(transformed)) || transformed;
+    if (requestContext?.goCanary) return rewritten;
     try {
       const sysMsg = (rewritten.messages || []).find((m) => m && m.role === "system");
       this.__lastSystem = sysMsg ? (typeof sysMsg.content === "string" ? sysMsg.content : JSON.stringify(sysMsg.content)) : "";
@@ -512,10 +513,10 @@ export class AutoClawExecutor extends AutoClawExecutorBase {
    * The current access token rides along because upstream expects the desktop
    * client's `authorization` header on the refresh call too.
    */
-  async refreshCredentials(credentials, log, proxyOptions = null) {
+  async refreshCredentials(credentials, log, proxyOptions = null, signal) {
     if (!credentials?.refreshToken) return null;
     const isCn = this.isCnAccount(credentials);
-    const next = await refreshAutoClawToken(credentials.refreshToken, log, isCn, credentials.accessToken, proxyOptions);
+    const next = await refreshAutoClawToken(credentials.refreshToken, log, isCn, credentials.accessToken, proxyOptions, signal);
     if (!next?.accessToken) return null;
     return {
       accessToken: next.accessToken,

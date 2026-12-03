@@ -325,8 +325,9 @@ export async function refreshKiroToken(refreshToken, providerSpecificData, log, 
   }, log);
 }
 
-export async function refreshAutoClawToken(refreshToken, log, isCn = false, accessToken = "", proxyOptions = null) {
+export async function refreshAutoClawToken(refreshToken, log, isCn = false, accessToken = "", proxyOptions = null, signal) {
   if (!refreshToken) return null;
+  signal?.throwIfAborted();
   return dedupRefresh(isCn ? "autoclaw-cn" : "autoclaw", refreshToken, async () => {
     const part = refreshToken.split(".")[1];
     let deviceId = "";
@@ -345,6 +346,7 @@ export async function refreshAutoClawToken(refreshToken, log, isCn = false, acce
     let lastMsg = "";
     for (const base of bases) {
       for (const path of ["/userapi/v1/refresh", "/userapi/v1/agent-refresh"]) {
+        signal?.throwIfAborted();
         try {
           // ── Client fingerprint (bắt buộc) ──────────────────────────────
           // X-Auth-Sign = MD5(appId&ts&appKey), ts tính bằng GIÂY. Đây là
@@ -381,6 +383,7 @@ export async function refreshAutoClawToken(refreshToken, log, isCn = false, acce
               })(),
             },
             body,
+            ...(signal ? { signal, noAmbiguousRetry: true, redirect: "manual" } : {}),
           }, proxyOptions);
           const data = await response.json().catch(() => null);
           if (data?.code === 0 && data.data?.access_token) {
@@ -403,6 +406,7 @@ export async function refreshAutoClawToken(refreshToken, log, isCn = false, acce
           // stops the host loop (except the 400000 rotate-again hint).
           if (data?.code !== 400002 && data?.code !== 400000) break;
         } catch (error) {
+          if (signal) throw error;
           lastMsg = error.message;
         }
       }

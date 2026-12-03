@@ -7,7 +7,14 @@ import {
   extractApiKey,
   isValidApiKey,
 } from "../services/auth.js";
-import { getSettings } from "@/lib/localDb";
+import { getSettings, getProviderConnectionById, getApiKeyByKey } from "@/lib/localDb";
+import { hasTrustedPipeHeaders } from "@/lib/auth/trustedPeer.js";
+import { classifyPipeFailure, pipeResolveAllowed, tryPipeAttempt } from "@/lib/goPipe/policy.js";
+import { pipeAttempts } from "@/lib/goPipe/attempts.mjs";
+import { installLiveOutboundSettings, resolveCanaryCredentials, verifyAutoClawRefreshRoutes } from "@/lib/goPipe/egress.js";
+import { extractClientApiKey } from "../services/keyAccess.js";
+import { getExecutor } from "open-sse/executors/index.js";
+import { withCredentialRefreshLock } from "open-sse/services/oauthCredentialManager.js";
 import { ensureOutboundProxyInitialized } from "@/lib/network/initOutboundProxy";
 import { getModelInfo, getComboModels } from "../services/model.js";
 import { handleChatCore } from "open-sse/handlers/chatCore.js";
@@ -20,7 +27,7 @@ import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import { detectFormatByEndpoint } from "open-sse/translator/formats.js";
 import { resolveSessionIdentity } from "open-sse/utils/sessionManager.js";
 import * as log from "../utils/logger.js";
-import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
+import { updateProviderCredentials, checkAndRefreshToken, shouldRefreshCredentials } from "../services/tokenRefresh.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 
@@ -47,19 +54,20 @@ export async function handleChat(request, clientRawRequest = null) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid JSON body");
   }
 
+  const canaryPeer = hasTrustedPipeHeaders(request);
   // Build clientRawRequest for logging (if not provided)
   if (!clientRawRequest) {
     const url = new URL(request.url);
     clientRawRequest = {
       endpoint: url.pathname,
       body,
-      headers: Object.fromEntries(request.headers.entries())
+      headers: Object.fromEntries([...request.headers].filter(([name]) => !canaryPeer || !name.startsWith("x-9r-")))
     };
   }
   // Claude Code marks a 1M-context request as `<model>[1m]`; the marker matches
   // no combo, alias or provider/model pair, so it must not reach resolution.
   // The capability travels in the anthropic-beta header, forwarded as-is.
-  const { model: modelStr, contextMarker } = stripModelContextMarker(body.model);
+  const { model: modelStr, contextMarker } = stripModelContextMarker(body?.model);
   if (contextMarker) body.model = modelStr;
 
   const session = resolveSessionIdentity({ headers: clientRawRequest?.headers, body });
@@ -88,6 +96,12 @@ export async function handleChat(request, clientRawRequest = null) {
     if (!valid) {
       log.warn("AUTH", "Invalid API key (requireApiKey=true)");
       return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
+    }
+  }
+
+  if (canaryPeer) {
+    try { installLiveOutboundSettings(settings); } catch {
+      return errorResponse(503, "Outbound proxy policy unavailable");
     }
   }
 
@@ -181,13 +195,13 @@ export async function handleChat(request, clientRawRequest = null) {
     });
   }
 
-  return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, contextMarker);
+  return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, contextMarker, pipeResolveAllowed(request));
 }
 
 /**
  * Handle single model chat request
  */
-async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, contextMarker = null) {
+async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, contextMarker = null, mayPipe = false) {
   const modelInfo = await getModelInfo(modelStr);
 
   // If provider is null, this might be a combo name - check and handle
@@ -262,43 +276,83 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   let lastStatus = null;
   let lastHeaders = null;
 
-  while (true) {
-    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { requestedModel });
-
-    // An unresolved route cannot be used for refresh or an upstream attempt.
-    if (credentials?.proxyResolutionError) {
-      return errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, "Connection proxy policy unavailable");
+  const canary = !!request && hasTrustedPipeHeaders(request);
+  const endpoint = request ? new URL(request.url).pathname : null;
+  let pipe = null;
+  const canaryEndpoint = ["/v1/chat/completions", "/api/v1/chat/completions", "/v1/responses", "/api/v1/responses"].includes(endpoint);
+  if (mayPipe && canaryEndpoint && provider === "autoclaw" && body.stream === true) {
+    const originalBytes = Buffer.byteLength(JSON.stringify(body));
+    if (originalBytes <= 4 * 1024 * 1024) {
+      const key = extractClientApiKey(request);
+      const record = key && await getApiKeyByKey(key);
+      pipe = { context: pipeAttempts.open(), endpoint, apiKeyId: record?.isActive ? record.id : null, originalBytes };
     }
+  }
+  const liveCredentials = async (credentials, executor, stream) => {
+    const latest = credentials._connection ? await getProviderConnectionById(credentials.connectionId) : null;
+    if (credentials._connection && (!latest?.isActive || latest.provider !== credentials._connection.provider)) throw new Error("Connection unavailable");
+    const raw = latest ? { ...credentials, _connection: latest, providerSpecificData: latest.providerSpecificData || {} } : credentials;
+    const url = executor?.buildUrl(model, stream, 0, raw);
+    const resolved = await resolveCanaryCredentials(raw, await getSettings(), url);
 
-    // All accounts unavailable
-    if (!credentials || credentials.allRateLimited) {
-      if (credentials?.allRateLimited) {
-        const errorMsg = lastError || credentials.lastError || "Unavailable";
-        // 503 says "try again later", which is right for a locked rate limit and wrong
-        // for an account that cannot serve this at all (no points, plan excludes the
-        // model): those are reported as 402 so the caller stops retrying in a loop.
-        const status = isAccountRefusal(lastStatus) ? lastStatus : HTTP_STATUS.SERVICE_UNAVAILABLE;
-        log.warn("CHAT", `[${provider}/${model}] ${errorMsg} (${credentials.retryAfterHuman})`);
-        return unavailableResponse(status, `[${provider}/${model}] ${errorMsg}`, credentials.retryAfter, credentials.retryAfterHuman, lastHeaders);
-      }
-      if (excludeConnectionIds.size === 0) {
-        log.warn("AUTH", `No active credentials for provider: ${provider}`);
-        return errorResponse(HTTP_STATUS.NOT_FOUND, `No active credentials for provider: ${provider}`);
-      }
-      log.warn("CHAT", "No more accounts available", { provider });
-      return errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable", lastHeaders);
+    return resolved;
+  };
+  const readResult = async ({ credentials, signal, forceRefresh = false }) => {
+    const executor = canary ? getExecutor(provider) : null;
+    let refreshedCredentials = credentials;
+    if (canary) {
+      refreshedCredentials = await liveCredentials(credentials, executor, body.stream === true);
+      signal?.throwIfAborted();
     }
-
-    // Account selection shown in the unified "▶" line (acc:...)
-    const refreshedCredentials = await checkAndRefreshToken(provider, credentials);
+    if (canary && provider === "autoclaw") {
+      const normalize = (base, latest) => latest?.accessToken ? {
+        ...base, accessToken: latest.accessToken, refreshToken: latest.refreshToken,
+        expiresAt: latest.expiresAt, lastRefreshAt: latest.lastRefreshAt,
+      } : base;
+      refreshedCredentials = normalize(refreshedCredentials, refreshedCredentials._connection);
+      if (forceRefresh || shouldRefreshCredentials(provider, refreshedCredentials)) {
+        const current = refreshedCredentials;
+        const next = await withCredentialRefreshLock(provider, current, async () => {
+          const live = await liveCredentials(current, executor, body.stream === true);
+          const latest = normalize(live, live._connection);
+          signal?.throwIfAborted();
+          if ((forceRefresh && latest.accessToken !== credentials.accessToken)
+            || (!forceRefresh && !shouldRefreshCredentials(provider, latest))) return latest;
+          const refreshRoute = verifyAutoClawRefreshRoutes(live.canaryProxyOptions);
+          const update = await executor.refreshCredentials(latest, log, refreshRoute, signal);
+          if (!update?.accessToken) return forceRefresh ? null : latest;
+          const lastRefreshAt = new Date().toISOString();
+          if (!await updateProviderCredentials(credentials.connectionId, { ...update, lastRefreshAt })) throw new Error("Refreshed credential could not be saved");
+          return { ...latest, ...update, lastRefreshAt };
+        });
+        if (!next) return null;
+        refreshedCredentials = { ...refreshedCredentials, ...next };
+      }
+    } else {
+      refreshedCredentials = await checkAndRefreshToken(provider, refreshedCredentials, canary ? { proxyOptions: refreshedCredentials.canaryProxyOptions } : undefined);
+    }
+    signal?.throwIfAborted();
 
     // Use shared chatCore
     const chatSettings = await getSettings();
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
     const result = await handleChatCore({
-      body: { ...body, model: `${provider}/${model}` },
+      body: { ...(pipe ? structuredClone(body) : body), model: `${provider}/${model}` },
       modelInfo: { provider, model },
       credentials: refreshedCredentials,
+      requestSignal: canary ? signal : undefined,
+      alreadyRefreshed: forceRefresh,
+      beforeCanaryAttempt: canary ? async (executor, creds, stream, refreshing) => {
+        const { canaryProxyOptions } = await liveCredentials(creds, executor, stream);
+        if (provider === "autoclaw" && refreshing) return verifyAutoClawRefreshRoutes(canaryProxyOptions);
+        return canaryProxyOptions;
+      } : undefined,
+      tryPipe: pipe ? (prepared) => tryPipeAttempt({ ...prepared, pipe: {
+        ...pipe,
+        // Bind this closure to this exact attempt and account. The mutable
+        // account pool is never read using a caller-provided connection ID.
+        decide: (report, context, canRetry, callbackSignal) => decide(report, context, canRetry, refreshedCredentials, forceRefresh, callbackSignal),
+      } }) : undefined,
       log,
       clientRawRequest,
       connectionId: credentials.connectionId,
@@ -316,7 +370,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       // Per-provider user overrides (custom headers / connect timeout) from settings
       providerOverrides: (chatSettings.providerOverrides || {})[provider] || null,
       // Detect source format by endpoint + body
-      sourceFormatOverride: request?.url ? detectFormatByEndpoint(new URL(request.url).pathname, body) : null,
+      sourceFormatOverride: endpoint ? detectFormatByEndpoint(endpoint, body) : null,
       onCredentialsRefreshed: async (newCreds) => {
         await updateProviderCredentials(credentials.connectionId, {
           ...newCreds,
@@ -325,23 +379,89 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         });
       },
       onRequestSuccess: async () => {
-        await clearAccountError(credentials.connectionId, credentials, model);
+        const current = canary && credentials._connection ? await getProviderConnectionById(credentials.connectionId) : credentials;
+        if (current) await clearAccountError(credentials.connectionId, current, model);
       }
     });
 
-    if (result.success) return result.response;
+    return result;
+  };
 
-    const shouldFallback = (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, result.resetsAtMs)).shouldFallback;
-
-    if (shouldFallback) {
-      log.warn("FALLBACK", `⇄ ACC:${credentials.connectionName} UNAVAILABLE (${result.status}) → NEXT ACCOUNT`);
-      excludeConnectionIds.add(credentials.connectionId);
-      lastError = result.error;
-      lastStatus = result.status;
-      lastHeaders = upstreamResponseHeaders(result.response?.headers);
-      continue;
+  const decide = async (report, context, canRetry, credentials, alreadyRefreshed, callbackSignal) => {
+    const failure = classifyPipeFailure(report);
+    if (failure.terminal) return { final: true, status: failure.status, message: failure.message };
+    const signal = callbackSignal ? AbortSignal.any([context.controller.signal, callbackSignal]) : context.controller.signal;
+    if (canRetry && failure.refresh && !alreadyRefreshed && credentials.refreshToken) {
+      const next = await readResult({ credentials, signal, forceRefresh: true });
+      if (next) {
+        if (next.pipeFrame) return { frame: next.pipeFrame };
+        if (next.success || next.noFallback) return { response: next.response, inline: next.success };
+        // An inline retry reached a new upstream response; use that outcome,
+        // never the previous auth response a second time.
+        return { response: next.response };
+      }
     }
+    signal.throwIfAborted();
+    const { shouldFallback } = await markAccountUnavailable(credentials.connectionId, failure.status, failure.message, provider, model);
+    if (!canRetry || !shouldFallback) return { final: true, status: failure.status, message: failure.message };
+    excludeConnectionIds.add(credentials.connectionId);
+    lastError = failure.message;
+    lastStatus = failure.status;
+    const next = await route(signal, true);
+    return next.pipeFrame ? { frame: next.pipeFrame } : { response: next.response, inline: next.success };
+  };
 
-    return result.response;
-  }
+  const route = async (signal, retry = false) => {
+    while (true) {
+      if (signal?.aborted) return { response: errorResponse(499, "Request aborted") };
+      const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { requestedModel });
+      // An unresolved route cannot be used for refresh or an upstream attempt.
+      if (credentials?.proxyResolutionError) {
+        return { response: errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, "Connection proxy policy unavailable") };
+      }
+
+      // All accounts unavailable
+      if (!credentials || credentials.allRateLimited) {
+        if (credentials?.allRateLimited) {
+          const errorMsg = lastError || credentials.lastError || "Unavailable";
+          // 503 says "try again later", which is right for a locked rate limit and wrong
+          // for an account that cannot serve this at all (no points, plan excludes the
+          // model): those are reported as 402 so the caller stops retrying in a loop.
+          const status = isAccountRefusal(lastStatus) ? lastStatus : HTTP_STATUS.SERVICE_UNAVAILABLE;
+          log.warn("CHAT", `[${provider}/${model}] ${errorMsg} (${credentials.retryAfterHuman})`);
+          return { response: unavailableResponse(status, `[${provider}/${model}] ${errorMsg}`, credentials.retryAfter, credentials.retryAfterHuman, lastHeaders) };
+        }
+        if (excludeConnectionIds.size === 0) {
+          log.warn("AUTH", `No active credentials for provider: ${provider}`);
+          return { response: errorResponse(HTTP_STATUS.NOT_FOUND, `No active credentials for provider: ${provider}`) };
+        }
+        log.warn("CHAT", "No more accounts available", { provider });
+        return { response: errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable", lastHeaders) };
+      }
+
+      let result;
+      try { result = await readResult({ credentials, signal }); } catch (error) {
+        if (!canary) throw error;
+        return { response: errorResponse(signal?.aborted ? 499 : 503, "Outbound request unavailable") };
+      }
+      if (result.success || result.noFallback) return result;
+      // A retry that has transitioned to inline Node owns that response. Never
+      // serialise or redispatch the already-handled prompt after this transition.
+      if (retry || signal?.aborted) return result;
+
+      const shouldFallback = (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, result.resetsAtMs)).shouldFallback;
+
+      if (shouldFallback) {
+        log.warn("FALLBACK", `⇄ ACC:${credentials.connectionName} UNAVAILABLE (${result.status}) → NEXT ACCOUNT`);
+        excludeConnectionIds.add(credentials.connectionId);
+        lastError = result.error;
+        lastStatus = result.status;
+        lastHeaders = upstreamResponseHeaders(result.response?.headers);
+        continue;
+      }
+
+      return result;
+    }
+  };
+  return (await route(request?.signal)).response;
 }

@@ -72,7 +72,7 @@ function buildConnectionProxyOptions(credentials) {
   };
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, sourceFormatOverride, providerThinking, providerOverrides }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, sourceFormatOverride, providerThinking, providerOverrides, tryPipe, requestSignal, beforeCanaryAttempt, alreadyRefreshed }) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
   // Stable per-session color so all lines of one CLI conversation share a tag
@@ -212,7 +212,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     stream = false;
   }
 
-  const reqLogger = await createRequestLogger(sourceFormat, targetFormat, model);
+  const reqLogger = await createRequestLogger(sourceFormat, targetFormat, model, !!beforeCanaryAttempt);
   if (clientRawRequest) reqLogger.logClientRawRequest(clientRawRequest.endpoint, clientRawRequest.body, clientRawRequest.headers);
   reqLogger.logRawRequest(body);
   log?.debug?.("FORMAT", `${sourceFormat} → ${targetFormat} | stream=${stream}`);
@@ -233,7 +233,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     }
     // Convert remote image URLs to base64 for targets that can't fetch URLs.
     try {
-      const n = await prefetchRemoteImages(body, sourceFormat, targetFormat, { signal: undefined });
+      const n = await prefetchRemoteImages(body, sourceFormat, targetFormat, { signal: requestSignal });
       if (n > 0) log?.debug?.("MODALITY", `prefetched ${n} remote image(s) for ${targetFormat}`);
     } catch (e) { log?.warn?.("MODALITY", `image prefetch failed: ${e.message}`); }
   }
@@ -355,6 +355,19 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   const executor = getExecutor(provider);
   const attemptId = randomUUID();
+  let proxyOptions = buildConnectionProxyOptions(credentials);
+  try {
+    if (beforeCanaryAttempt) proxyOptions = await beforeCanaryAttempt(executor, credentials, stream);
+    requestSignal?.throwIfAborted();
+    const piped = tryPipe?.({ executor, execution: {
+      model, body: translatedBody, stream, credentials, log, proxyOptions, providerOverrides,
+      requestContext: { goCanary: true },
+    }, attemptId, connectionId, sourceFormat, targetFormat, stream, clientRequestedStreaming,
+    requestStartTime, toolNameMap, customToolNames, model, provider, onRequestSuccess });
+    if (piped) return piped;
+  } catch {
+    return { ...createErrorResult(requestSignal?.aborted ? 499 : 503, 'Outbound request unavailable'), noFallback: true };
+  }
   trackPendingRequest(attemptId, model, provider, connectionId, true);
   const trackDone = (error = false) => trackPendingRequest(attemptId, model, provider, connectionId, false, error);
   appendRequestLog({ model, provider, connectionId, status: "PENDING" }).catch(() => { });
@@ -371,9 +384,6 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     onError: (error) => trackDone(error?.name !== "AbortError"),
     log, provider, model, reqTag
   });
-
-  // Strict pools never silently fall back to a direct connection.
-  const proxyOptions = buildConnectionProxyOptions(credentials);
 
   if (proxyOptions.vercelRelayUrl) {
     const connectionName = credentials?.connectionName || credentials?.connectionId || "unknown";
@@ -403,10 +413,12 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       credentials,
       providerSessionId: sessionSeed,
       clientTool,
-      signal: streamController.signal,
+      signal: requestSignal ? AbortSignal.any([requestSignal, streamController.signal]) : streamController.signal,
       log,
       proxyOptions,
       providerOverrides,
+      singleAttempt: !!beforeCanaryAttempt && provider === "autoclaw",
+      ...(beforeCanaryAttempt && provider === "autoclaw" ? { requestContext: { goCanary: true } } : {}),
     });
     providerResponse = result.response;
     providerUrl = result.url;
@@ -427,6 +439,11 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       providerResponse = upstream.response;
     } else {
       const error = thrown;
+      if (requestSignal?.aborted) {
+        trackDone();
+        streamController.abort();
+        return { ...createErrorResult(499, "Request aborted"), noFallback: true };
+      }
       trackDone(true);
       appendRequestLog({ model, provider, connectionId, status: `FAILED ${error.name === "AbortError" ? 499 : HTTP_STATUS.BAD_GATEWAY}` }).catch(() => { });
       saveRequestDetail(buildRequestDetail({
@@ -441,13 +458,13 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
       if (error.name === "AbortError") {
         streamController.handleError(error);
-        return createErrorResult(499, "Request aborted");
+        return { ...createErrorResult(499, "Request aborted"), noFallback: !!beforeCanaryAttempt };
       }
       const errMsg = formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY);
       if (log?.errorLine) {
         log.errorLine(reqTag, "✗", `ERROR 502 · ${provider}/${model} · ${Date.now() - requestStartTime}ms\n    ${errMsg}${error.stack ? `\n    ${error.stack}` : ""}`);
       }
-      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg);
+      return { ...createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg), noFallback: !!beforeCanaryAttempt };
     }
   }
 
@@ -461,20 +478,22 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       refusedWithoutRefresh = Boolean(executor.readPaywall(providerResponse, await providerResponse.clone().text()));
     } catch {}
   }
-  if (!executor.noAuth && authFailure && !refusedWithoutRefresh) {
+  if (!executor.noAuth && authFailure && !refusedWithoutRefresh && !alreadyRefreshed) {
     try {
       // Mutate credentials after each successful refresh: rotating refresh_token
       // providers (xAI/grok-cli) issue a new RT on every refresh; without this,
       // refreshWithRetry's 2nd/3rd attempt reuses the already-consumed RT →
       // invalid_grant → auth_failed retryable=false.
       const newCredentials = await refreshWithRetry(async () => {
-        const result = await executor.refreshCredentials(credentials, log, proxyOptions);
+        requestSignal?.throwIfAborted();
+        if (beforeCanaryAttempt) proxyOptions = await beforeCanaryAttempt(executor, credentials, stream, true);
+        const result = await executor.refreshCredentials(credentials, log, proxyOptions, requestSignal);
         if (result?.refreshToken && result.refreshToken !== credentials.refreshToken) {
           if (result.accessToken) credentials.accessToken = result.accessToken;
           credentials.refreshToken = result.refreshToken;
         }
         return result;
-      }, 3, log);
+      }, beforeCanaryAttempt && provider === "autoclaw" ? 1 : 3, log);
       if (newCredentials?.accessToken || newCredentials?.copilotToken) {
         if (log?.line) log.line(reqTag, "🔑", `TOKEN REFRESHED · ${provider}/${model}`);
         Object.assign(credentials, newCredentials);
@@ -482,6 +501,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
           try { await onCredentialsRefreshed(newCredentials); } catch (e) { log?.warn?.("TOKEN", `onCredentialsRefreshed failed: ${e.message}`); }
         }
         try {
+          requestSignal?.throwIfAborted();
+          if (beforeCanaryAttempt) proxyOptions = await beforeCanaryAttempt(executor, credentials, stream);
           const retryResult = await executor.execute({
             model,
             body: translatedBody,
@@ -489,17 +510,25 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
             credentials,
             providerSessionId: sessionSeed,
             clientTool,
-            signal: streamController.signal,
+            signal: requestSignal ? AbortSignal.any([requestSignal, streamController.signal]) : streamController.signal,
             log,
             proxyOptions,
             providerOverrides,
+            singleAttempt: !!beforeCanaryAttempt && provider === "autoclaw",
+            ...(beforeCanaryAttempt && provider === "autoclaw" ? { requestContext: { goCanary: true } } : {}),
           });
           if (retryResult.response.ok) {
             providerResponse = retryResult.response;
             providerUrl = retryResult.url;
             providerResponseFormat = retryResult.responseFormat || targetFormat;
           }
-        } catch { log?.warn?.("TOKEN", `${provider.toUpperCase()} | retry after refresh failed`); }
+        } catch {
+          if (beforeCanaryAttempt) {
+            trackDone();
+            return { ...createErrorResult(requestSignal?.aborted ? 499 : 502, 'Upstream attempt unavailable'), noFallback: true };
+          }
+          log?.warn?.("TOKEN", `${provider.toUpperCase()} | retry after refresh failed`);
+        }
       } else {
         log?.warn?.("TOKEN", `${provider.toUpperCase()} | refresh failed`);
       }

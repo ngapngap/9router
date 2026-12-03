@@ -275,7 +275,7 @@ async function fetchWithTlsFallback(url, options, proxyUrl) {
     return await originalFetch(url, dispatcher ? { ...options, dispatcher } : options);
   } catch (err) {
     const isStrictSsl = options.strictTls === true || process.env.STRICT_SSL === "true" || process.env.STRICT_SSL === "1";
-    if (!isStrictSsl && isTlsCertError(err)) {
+    if (!isStrictSsl && !options.noAmbiguousRetry && isTlsCertError(err)) {
       if (options.body && typeof options.body.getReader === "function" && options.body.locked) {
         throw err;
       }
@@ -347,15 +347,34 @@ async function createBypassRequest(parsedUrl, realIP, options) {
   });
 }
 
+// Share the actual route precedence with the canary policy owner. It must not
+// reimplement NO_PROXY matching or infer direct from a connection flag alone.
+export function inspectProxyRoute(targetUrl, proxyOptions = null) {
+  if (proxyOptions?.source === "error") return { unresolved: true };
+  if (proxyOptions?.verifiedOrigins) {
+    try { return proxyOptions.verifiedOrigins.get(new URL(targetUrl).origin) || { unresolved: true }; }
+    catch { return { unresolved: true }; }
+  }
+  const vercelRelayUrl = normalizeString(proxyOptions?.vercelRelayUrl);
+  if (vercelRelayUrl) return { kind: "relay", vercelRelayUrl };
+  const connectionProxyUrl = resolveConnectionProxyUrl(targetUrl, proxyOptions);
+  const proxyUrl = connectionProxyUrl || normalizeProxyUrl(getEnvProxyUrl(targetUrl));
+  const proxyIntended = proxyOptions?.proxyPoolId
+    || proxyOptions?.enabled === true
+    || proxyOptions?.connectionProxyEnabled === true
+    || !!normalizeString(proxyOptions?.url ?? proxyOptions?.connectionProxyUrl);
+  const unresolved = !proxyUrl && proxyOptions?.strictProxy === true && !!proxyIntended;
+  if (unresolved) return { unresolved };
+  return { kind: proxyUrl ? "proxy" : "direct", proxyUrl };
+}
+
 export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   const targetUrl = typeof url === "string" ? url : url.toString();
-
-  if (proxyOptions?.source === "error") {
-    throw new Error("[ProxyFetch] Connection proxy policy unavailable");
-  }
+  const { unresolved, vercelRelayUrl, proxyUrl } = inspectProxyRoute(targetUrl, proxyOptions);
+  if (proxyOptions?.source === "error") throw new Error("[ProxyFetch] Connection proxy policy unavailable");
+  if (unresolved) throw new Error("[ProxyFetch] Proxy required but none resolved (strictProxy=true)");
 
   // Vercel relay: forward request via relay headers
-  const vercelRelayUrl = normalizeString(proxyOptions?.vercelRelayUrl);
   if (vercelRelayUrl) {
     const parsed = new URL(targetUrl);
     const baseHeaders = options.headers instanceof Headers
@@ -369,21 +388,6 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     return originalFetch(vercelRelayUrl, { ...options, headers: relayHeaders });
   }
 
-  const connectionProxyUrl = resolveConnectionProxyUrl(targetUrl, proxyOptions);
-  const envProxyUrl = connectionProxyUrl ? null : normalizeProxyUrl(getEnvProxyUrl(targetUrl));
-  const proxyUrl = connectionProxyUrl || envProxyUrl;
-
-  // Refuse unresolved strict routes before any direct transport or DNS lookup.
-  // A bare strictProxy flag (no configured proxy) only forbids fallback after
-  // a failed proxy attempt; it does not require a proxy on its own.
-  const proxyIntended = proxyOptions?.proxyPoolId
-    || proxyOptions?.enabled === true
-    || proxyOptions?.connectionProxyEnabled === true
-    || !!normalizeString(proxyOptions?.url ?? proxyOptions?.connectionProxyUrl);
-  if (!proxyUrl && proxyOptions?.strictProxy === true && proxyIntended) {
-    throw new Error("[ProxyFetch] Proxy required but none resolved (strictProxy=true)");
-  }
-
   // MITM DNS bypass: for known MITM-intercepted hosts, resolve real IP to avoid DNS spoof
   if (shouldBypassMitmDns(targetUrl)) {
     if (proxyUrl) {
@@ -391,7 +395,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       try {
         return await fetchWithTlsFallback(url, options, proxyUrl);
       } catch (proxyError) {
-        if (proxyOptions?.strictProxy === true) {
+        if (proxyOptions?.strictProxy === true || options.noAmbiguousRetry) {
           throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`);
         }
         console.warn(`[ProxyFetch] Proxy failed, falling back to direct bypass: ${proxyError.message}`);
@@ -412,7 +416,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       return await fetchWithTlsFallback(url, options, proxyUrl);
     } catch (proxyError) {
       // If strictProxy is enabled, fail hard instead of falling back to direct
-      if (proxyOptions?.strictProxy === true) {
+      if (proxyOptions?.strictProxy === true || options.noAmbiguousRetry) {
         throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`);
       }
       console.warn(`[ProxyFetch] Proxy failed, falling back to direct: ${proxyError.message}`);

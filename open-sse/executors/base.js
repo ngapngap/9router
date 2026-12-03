@@ -97,7 +97,17 @@ export class BaseExecutor {
     return { status: response.status, message: bodyText || `HTTP ${response.status}` };
   }
 
-  async execute({ model, body, stream, credentials, signal, log, proxyOptions = null, providerOverrides = null, directFetch = null, requestContext = undefined }) {
+  // Single attempt preparation, shared by Node dispatch and the authenticated
+  // canary. This method performs no network I/O.
+  prepareAttempt({ model, body, stream, credentials, providerOverrides, requestContext }, urlIndex = 0) {
+    const url = this.buildUrl(model, stream, urlIndex, credentials, requestContext);
+    const transformedBody = this.transformRequest(model, body, stream, credentials, requestContext);
+    const headers = this.buildHeaders(credentials, stream, url, model, transformedBody, requestContext);
+    if (providerOverrides?.headers) Object.assign(headers, providerOverrides.headers);
+    return { url, transformedBody, headers };
+  }
+
+  async execute({ model, body, stream, credentials, signal, log, proxyOptions = null, providerOverrides = null, directFetch = null, requestContext = undefined, singleAttempt = false }) {
     const fallbackCount = this.getFallbackCount();
     let lastError = null;
     let lastStatus = 0;
@@ -124,12 +134,8 @@ export class BaseExecutor {
       return true;
     };
 
-    for (let urlIndex = 0; urlIndex < fallbackCount; urlIndex++) {
-      const url = this.buildUrl(model, stream, urlIndex, credentials, requestContext);
-      const transformedBody = this.transformRequest(model, body, stream, credentials, requestContext);
-      const headers = this.buildHeaders(credentials, stream, url, model, transformedBody, requestContext);
-      // User per-provider override wins over registry headers (blocked names filtered at the API)
-      if (providerOverrides?.headers) Object.assign(headers, providerOverrides.headers);
+    for (let urlIndex = 0; urlIndex < (singleAttempt ? 1 : fallbackCount); urlIndex++) {
+      const { url, transformedBody, headers } = this.prepareAttempt({ model, body, stream, credentials, providerOverrides, requestContext }, urlIndex);
 
       if (!retryAttemptsByUrl[urlIndex]) retryAttemptsByUrl[urlIndex] = 0;
 
@@ -140,6 +146,7 @@ export class BaseExecutor {
       const mergedSignal = signal ? AbortSignal.any([signal, connectCtrl.signal]) : connectCtrl.signal;
 
       try {
+        mergedSignal.throwIfAborted();
         const bodyStr = JSON.stringify(transformedBody);
         const fetchT0 = Date.now();
         dbg("FETCH", `${this.provider.toUpperCase()} → ${url} | body=${bodyStr.length}B | connectTimeout=${timeoutMs}ms`);
@@ -148,6 +155,7 @@ export class BaseExecutor {
           headers,
           body: bodyStr,
           signal: mergedSignal,
+          ...(singleAttempt ? { noAmbiguousRetry: true, redirect: "manual" } : {}),
           // Protocol adapters that need their own transport (opencode's TLS
           // fingerprint) override the direct path; proxies still take priority.
           ...(directFetch ? { directFetch } : {}),
@@ -157,9 +165,9 @@ export class BaseExecutor {
         const cl = response.headers?.get?.("content-length") || "?";
         dbg("FETCH", `${this.provider.toUpperCase()} ← ${response.status} | ttft=${Date.now() - fetchT0}ms | ct=${ct} | cl=${cl}`);
 
-        if (await tryRetry(urlIndex, response.status, `status ${response.status}`, response)) { urlIndex--; continue; }
+        if (!singleAttempt && await tryRetry(urlIndex, response.status, `status ${response.status}`, response)) { urlIndex--; continue; }
 
-        if (this.shouldRetry(response.status, urlIndex)) {
+        if (!singleAttempt && this.shouldRetry(response.status, urlIndex)) {
           log?.debug?.("RETRY", `${response.status} on ${url}, trying fallback ${urlIndex + 1}`);
           lastStatus = response.status;
           continue;
@@ -175,9 +183,9 @@ export class BaseExecutor {
         if (error.name === "AbortError" && !isConnectTimeout) throw error;
 
         // Map network/fetch exceptions to 502 retry config
-        if (await tryRetry(urlIndex, HTTP_STATUS.BAD_GATEWAY, `network "${error.message}"`)) { urlIndex--; continue; }
+        if (!singleAttempt && await tryRetry(urlIndex, HTTP_STATUS.BAD_GATEWAY, `network "${error.message}"`)) { urlIndex--; continue; }
 
-        if (urlIndex + 1 < fallbackCount) {
+        if (!singleAttempt && urlIndex + 1 < fallbackCount) {
           log?.debug?.("RETRY", `Error on ${url}, trying fallback ${urlIndex + 1}`);
           continue;
         }
