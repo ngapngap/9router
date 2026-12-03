@@ -47,16 +47,17 @@ type Config struct {
 }
 
 type Server struct {
-	cfg           Config
-	ipc           *http.Client
-	direct        *directTransport
-	retained      atomic.Int64
-	slots         chan struct{}
-	callbacks     chan struct{}
-	probeMu       sync.Mutex
-	probeOK       bool
-	probeAt       time.Time
-	probeInFlight chan struct{}
+	cfg             Config
+	ipc             *http.Client
+	direct          *directTransport
+	retained        atomic.Int64
+	slots           chan struct{}
+	callbacks       chan struct{}
+	decisionTimeout time.Duration
+	probeMu         sync.Mutex
+	probeOK         bool
+	probeAt         time.Time
+	probeInFlight   chan struct{}
 }
 
 func New(cfg Config) (*Server, error) {
@@ -95,7 +96,7 @@ func New(cfg Config) (*Server, error) {
 		}
 		cfg.TrustedProxyCIDRs[i] = prefix.Masked()
 	}
-	return &Server{cfg: cfg, ipc: newIPC(cfg.SocketPath), direct: newDirect(), slots: make(chan struct{}, resolveSlots), callbacks: make(chan struct{}, 64)}, nil
+	return &Server{cfg: cfg, ipc: newIPC(cfg.SocketPath), direct: newDirect(), slots: make(chan struct{}, resolveSlots), callbacks: make(chan struct{}, 64), decisionTimeout: controlTimeout}, nil
 }
 
 func parseBodyLimit(text string) (int64, error) {

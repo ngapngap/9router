@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -340,3 +341,101 @@ func TestRetryOnlyOnExplicitNodeDecisionAndPersistOnce(t *testing.T) {
 		})
 	}
 }
+
+// The fallback straddles the control timer; its HTTP body must retain client
+// cancellation but not the now-complete retry decision's deadline.
+func TestRetryInlineStreamOutlivesControlTimerAndCancelsWithClient(t *testing.T) {
+	for _, cancelClient := range []bool{false, true} {
+		t.Run(strconv.FormatBool(cancelClient), func(t *testing.T) {
+			d, _ := testDirectServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(429)
+				io.WriteString(w, `{"message":"slow down"}`)
+			}))
+			bodyReady := make(chan *controlledInline, 1)
+			s := testIngress(t, 1024, func(req *http.Request) (*http.Response, error) {
+				defer req.Body.Close()
+				if req.URL.Path == ipcv1.AttemptErrorPath {
+					b := &controlledInline{ctx: req.Context(), reading: make(chan struct{}), release: make(chan struct{})}
+					bodyReady <- b
+					h := make(http.Header)
+					h.Set("X-9R-Action", "passthrough")
+					h.Set("Content-Type", "text/event-stream")
+					return &http.Response{StatusCode: 200, Body: b, Header: h}, nil
+				}
+				return &http.Response{StatusCode: 204, Body: http.NoBody, Header: make(http.Header)}, nil
+			})
+			s.direct = d
+			s.decisionTimeout = 50 * time.Millisecond
+			s.cfg.MarkCommitted = func(context.Context) bool { t.Error("inline response acquired Go commitment"); return false }
+			spec := streamTestSpec(false)
+			dc := testDirectSpec()
+			spec.Upstream = dc.Upstream
+			spec.Timeouts.DialMS, spec.Timeouts.ResponseHeaderMS = dc.Timeouts.DialMS, dc.Timeouts.ResponseHeaderMS
+			spec.RequestID, spec.AttemptID, spec.UsageMeta.ConnectionID = "req", "attempt", "connection"
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			req := httptest.NewRequest("POST", "/v1/chat/completions", nil).WithContext(ctx)
+			w := httptest.NewRecorder()
+			pre := time.AfterFunc(time.Second, cancel)
+			defer pre.Stop()
+			done := make(chan any, 1)
+			go func() {
+				defer func() { done <- recover() }()
+				s.runAttempts(ctx, w, req, decision{spec: spec, body: []byte(`{"stream":true}`)}, pre, false, nil, func() {})
+			}()
+			var b *controlledInline
+			select {
+			case b = <-bodyReady:
+			case <-time.After(time.Second):
+				t.Fatal("no Node retry")
+			}
+			select {
+			case <-b.reading:
+			case <-time.After(time.Second):
+				t.Fatal("no inline response body read")
+			}
+			select {
+			case <-b.ctx.Done():
+				t.Fatal("inline body lost its context to the retry timer")
+			case <-time.After(3 * s.decisionTimeout):
+			}
+			if cancelClient {
+				cancel()
+			} else {
+				close(b.release)
+			}
+			select {
+			case result := <-done:
+				if cancelClient && result != http.ErrAbortHandler {
+					t.Errorf("inline cancellation returned %v", result)
+				}
+				if !cancelClient && (result != nil || w.Body.String() != "data: still live\n\n") {
+					t.Errorf("late inline body result=%v response=%q", result, w.Body.String())
+				}
+			case <-time.After(time.Second):
+				t.Fatal("inline response did not terminate")
+			}
+		})
+	}
+}
+
+type controlledInline struct {
+	ctx              context.Context
+	reading, release chan struct{}
+	sent             bool
+}
+
+func (b *controlledInline) Read(p []byte) (int, error) {
+	if b.sent {
+		return 0, io.EOF
+	}
+	b.sent = true
+	close(b.reading)
+	select {
+	case <-b.ctx.Done():
+		return 0, b.ctx.Err()
+	case <-b.release:
+		return copy(p, "data: still live\n\n"), nil
+	}
+}
+func (*controlledInline) Close() error { return nil }

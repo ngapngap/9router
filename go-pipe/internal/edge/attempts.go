@@ -234,24 +234,40 @@ func (s *Server) runAttempts(ctx context.Context, w http.ResponseWriter, r *http
 			publicError(w, http.StatusBadGateway, "invalid router decision")
 			return
 		}
-		retryCtx, cancel := context.WithTimeout(ctx, controlTimeout)
+		retryCtx, cancel := context.WithCancel(ctx)
+		controlTimer := time.AfterFunc(s.decisionTimeout, cancel)
 		decisionRes, err := s.control(retryCtx, ipcv1.AttemptErrorPath, payload)
 		if err != nil {
+			controlTimer.Stop()
 			cancel()
 			stop("terminal")
 			requestError(w, r, nil, err)
 			return
 		}
 		next, err = parseDecision(decisionRes, retained)
+		controlStopped := controlTimer.Stop()
 		if err != nil {
 			cancel()
 			stop("terminal")
 			requestError(w, r, nil, err)
 			return
 		}
+		if !controlStopped || retryCtx.Err() != nil {
+			if next.inline != nil {
+				next.inline.Body.Close()
+			} else {
+				s.notify(next.spec, "terminal")
+			}
+			cancel()
+			stop("terminal")
+			uncommittedError(w)
+			return
+		}
 		if next.inline != nil {
 			release()
-			// This is the final bounded response owned by Node.
+			// Node owns the inline response. Neither precommit timer may
+			// cut its stream once the validated transfer starts; client and
+			// supervisor cancellation still propagate through retryCtx.
 			func() {
 				defer cancel()
 				defer next.inline.Body.Close()
