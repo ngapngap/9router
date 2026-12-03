@@ -335,6 +335,14 @@ func dialDirectTCP(ctx context.Context, network, addr string,
 		// TCP receives a numeric address only; no independent second lookup.
 		conn, err := dial(ctx, "tcp", net.JoinHostPort(ip.String(), port))
 		if err == nil {
+			if conn == nil {
+				return nil, errDirectDial
+			}
+			remote, ok := conn.RemoteAddr().(*net.TCPAddr)
+			if !ok || remote.Port != 443 || remote.AddrPort().Addr().Unmap() != ip || !allowedDirectIP(remote.AddrPort().Addr()) {
+				conn.Close()
+				return nil, errDirectPolicy
+			}
 			return conn, nil
 		}
 	}

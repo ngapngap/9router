@@ -96,11 +96,22 @@ func TestDirectIPPolicies(t *testing.T) {
 	}
 }
 
+type testPinnedConn struct {
+	net.Conn
+	address string
+}
+
+func (c *testPinnedConn) RemoteAddr() net.Addr {
+	addr, _ := net.ResolveTCPAddr("tcp", c.address)
+	return addr
+}
+
 func TestDirectValidatesAllAnswersBeforePinnedDial(t *testing.T) {
 	public := netip.MustParseAddr("::ffff:8.8.4.4")
 	server, client := net.Pipe()
 	defer server.Close()
 	defer client.Close()
+	pinned := &testPinnedConn{Conn: client, address: "8.8.4.4:443"}
 	for _, tt := range []struct {
 		name      string
 		answers   []netip.Addr
@@ -127,9 +138,9 @@ func TestDirectValidatesAllAnswersBeforePinnedDial(t *testing.T) {
 					if network != "tcp" || addr != "8.8.4.4:443" {
 						t.Fatalf("unexpected numeric dial: %s %s", network, addr)
 					}
-					return client, nil
+					return pinned, nil
 				})
-			if lookups != 1 || (tt.wantDial && (dials != 1 || conn != client || err != nil)) ||
+			if lookups != 1 || (tt.wantDial && (dials != 1 || conn != pinned || err != nil)) ||
 				(!tt.wantDial && (dials != 0 || conn != nil || !errors.Is(err, errDirectDNS))) {
 				t.Fatalf("lookup=%d dial=%d conn=%v err=%v", lookups, dials, conn, err)
 			}
@@ -179,7 +190,11 @@ func testDirectServer(t *testing.T, handler http.Handler) (*directTransport, *at
 			if addr != "8.8.4.4:443" {
 				return nil, errors.New("nonpinned test dial")
 			}
-			return dialer.DialContext(ctx, network, server.Listener.Addr().String())
+			conn, err := dialer.DialContext(ctx, network, server.Listener.Addr().String())
+			if err != nil {
+				return nil, err
+			}
+			return &testPinnedConn{Conn: conn, address: addr}, nil
 		})
 	t.Cleanup(transport.CloseIdleConnections)
 	return &directTransport{transport: transport}, &dials

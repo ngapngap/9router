@@ -1,0 +1,345 @@
+package edge
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"nine-router/go-pipe/internal/ipcv1"
+)
+
+type fakeIPC func(*http.Request) (*http.Response, error)
+
+func (f fakeIPC) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func testIngress(t *testing.T, max int64, transport fakeIPC) *Server {
+	t.Helper()
+	s, err := New(Config{SocketPath: t.TempDir() + "/socket", IPCToken: strings.Repeat("a", 48), TrustedProxyCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}, MaxBodyBytes: max, Ready: func() bool { return true }, MarkCommitted: func(context.Context) bool { return true }, SubmitUsage: func(context.Context, ipcv1.PipeUsage) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ipc = &http.Client{Transport: transport}
+	return s
+}
+
+func TestAuthenticatedResolveRetainsCompleteBodyOrStreamsOnce(t *testing.T) {
+	for _, target := range []string{"/v1/chat/completions", "/api/v1/responses"} {
+		for _, chunked := range []bool{false, true} {
+			t.Run(target+map[bool]string{true: "/chunked", false: "/known"}[chunked], func(t *testing.T) {
+				const body = `{"messages":[{"content":"original"}]}`
+				var calls int
+				srv := testIngress(t, 128, func(req *http.Request) (*http.Response, error) {
+					calls++
+					got, err := io.ReadAll(req.Body)
+					req.Body.Close()
+					if err != nil {
+						return nil, err
+					}
+					retained := "1"
+					if chunked {
+						retained = "0"
+					}
+					if string(got) != body || req.URL.Host != ipcHost || req.URL.Path != ipcv1.ResolvePath || req.Host != "guard.example" || req.Header.Get("Origin") != "https://guard.example" || req.Header.Get("X-9R-Real-IP") != "198.51.100.2" || req.Header.Get(ipToken) != strings.Repeat("a", 48) || req.Header.Get("X-9R-Orig-Path") != target || req.Header.Get("X-9R-Orig-Query") != "raw=a%2Fb" || req.Header.Get("X-9R-Body-Retained") != retained || req.Header.Get("Upgrade") != "" || req.Header.Get("HTTP2-Settings") != "" || req.Header.Get("X-Test") != "" {
+						t.Errorf("invalid authenticated resolve headers/request: %+v", req)
+					}
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("inline")), Header: http.Header{"X-9r-Action": []string{"passthrough"}, "X-9r-Internal": []string{"secret"}, "Connection": []string{"X-Hop"}, "X-Hop": []string{"no"}}}, nil
+				})
+				request := httptest.NewRequest("POST", target+"?raw=a%2Fb", strings.NewReader(body))
+				request.RemoteAddr = "[::ffff:198.51.100.2]:5000"
+				request.Host = "guard.example"
+				request.Header.Set("Origin", "https://guard.example")
+				request.Header.Set("X-9R-Orig-Path", "/internal/usage")
+				request.Header.Set("X-9R-Real-IP", "127.0.0.1")
+				request.Header.Set(ipToken, "spoof")
+				request.Header.Set("X-Test", "no")
+				request.Header.Set("Connection", "Upgrade, HTTP2-Settings, X-Test")
+				request.Header.Set("Upgrade", "h2c")
+				request.Header.Set("HTTP2-Settings", "binary")
+				if chunked {
+					request.ContentLength = -1
+					request.TransferEncoding = []string{"chunked"}
+				}
+				response := httptest.NewRecorder()
+				srv.ServeHTTP(response, request)
+				if calls != 1 || response.Code != 200 || response.Body.String() != "inline" || response.Header().Get("X-9R-Internal") != "" || response.Header().Get("X-Hop") != "" || !response.Flushed {
+					t.Fatalf("calls=%d status=%d headers=%v body=%s", calls, response.Code, response.Header(), response.Body.String())
+				}
+			})
+		}
+	}
+}
+
+func TestChunkedOverLimitIsPublic413(t *testing.T) {
+	for _, target := range []string{"/v1/responses", "/responses", "/other"} {
+		t.Run(target, func(t *testing.T) {
+			var calls int
+			srv := testIngress(t, 8, func(req *http.Request) (*http.Response, error) {
+				calls++
+				defer req.Body.Close()
+				if candidate(target) && req.Header.Get("X-9R-Body-Retained") != "0" {
+					t.Error("chunked body was advertised as retained")
+				}
+				if !candidate(target) && req.URL.Path != target {
+					t.Error("alias was changed by Go")
+				}
+				_, err := io.ReadAll(req.Body)
+				return nil, err
+			})
+			req := httptest.NewRequest("POST", target, strings.NewReader("0123456789"))
+			req.ContentLength = -1
+			req.TransferEncoding = []string{"chunked"}
+			res := httptest.NewRecorder()
+			srv.ServeHTTP(res, req)
+			if res.Code != http.StatusRequestEntityTooLarge || calls != 1 {
+				t.Fatalf("status=%d calls=%d", res.Code, calls)
+			}
+		})
+	}
+}
+
+func TestPeerTrustIsNotLoopbackHeuristic(t *testing.T) {
+	s := &Server{cfg: Config{TrustedProxyCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("192.0.2.0/24")}}}
+	for _, tc := range []struct {
+		socket, xff, real, ip, proto string
+		proxy                        bool
+	}{
+		{"198.51.100.2:123", "127.0.0.1", "127.0.0.1", "198.51.100.2", "", false},
+		{"127.0.0.1:123", "", "", "127.0.0.1", "", true},
+		{"127.0.0.1:123", "garbage", "", "127.0.0.1", "", true},
+		{"127.0.0.1:123", "127.0.0.1, 203.0.113.3, 192.0.2.5", "203.0.113.3", "203.0.113.3", "https", true},
+		{"127.0.0.1:123", "203.0.113.3", "127.0.0.1", "127.0.0.1", "", true},
+		{"[::ffff:198.51.100.3]:123", "", "", "198.51.100.3", "", false},
+	} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = tc.socket
+		if tc.xff != "" {
+			req.Header.Set("X-Forwarded-For", tc.xff)
+		}
+		if tc.real != "" {
+			req.Header.Set("X-Real-IP", tc.real)
+		}
+		req.Header.Set("X-Forwarded-Proto", "https")
+		ip, proxy, proto, err := s.peer(req)
+		if err != nil || ip.String() != tc.ip || proto != tc.proto || proxy != tc.proxy {
+			t.Errorf("socket=%s xff=%q got %v,%v,%v,%v", tc.socket, tc.xff, ip, proxy, proto, err)
+		}
+	}
+}
+
+func TestInternalPathsNeverRelayAndHealthDrain(t *testing.T) {
+	s := testIngress(t, 16, func(*http.Request) (*http.Response, error) {
+		t.Error("blocked request reached IPC")
+		return nil, errors.New("blocked")
+	})
+	s.cfg.Ready = func() bool { return false }
+	for _, target := range []string{"/internal", "/internal/resolve", "/INTERNAL/usage", "/foo/%2e%2e/%2569nternal/commit"} {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("POST", target, nil))
+		if w.Code != 404 {
+			t.Errorf("target %s: %d", target, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest("GET", "/api/health", nil))
+	if w.Code != 503 || !strings.Contains(w.Body.String(), `"ok":false`) {
+		t.Fatalf("health drain: %d %s", w.Code, w.Body)
+	}
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest("OPTIONS", "/api/health", nil))
+	if w.Code != 204 || w.Header().Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("preflight during drain: %d %v", w.Code, w.Header())
+	}
+}
+
+func TestKnownBodyLimitsAndRetainedOnlyOnEOF(t *testing.T) {
+	for input, want := range map[string]int64{"": 128 << 20, "1024": 1024, "128mb": 128 << 20, "2 GB": 2 << 30} {
+		got, err := parseBodyLimit(input)
+		if err != nil || got != want {
+			t.Errorf("%q => %d,%v; want %d", input, got, err, want)
+		}
+	}
+	if _, err := parseBodyLimit("9999999999999gb"); err == nil {
+		t.Error("integer overflow accepted")
+	}
+	for _, input := range []string{"short", "too many bytes"} {
+		if _, err := retainBody(strings.NewReader(input), 6); err == nil {
+			t.Errorf("mismatch accepted: %q", input)
+		}
+	}
+	s := &Server{}
+	for i := 0; i < retainGlobal/retainPerRequest; i++ {
+		if !s.claimRetention(retainPerRequest) {
+			t.Fatal("failed retention under global cap")
+		}
+	}
+	if s.claimRetention(1) || s.claimRetention(retainPerRequest+1) {
+		t.Fatal("retention exceeded cap")
+	}
+	s.retained.Add(-retainPerRequest)
+	if !s.claimRetention(retainPerRequest) {
+		t.Fatal("retention not recovered")
+	}
+}
+
+type failedFlush struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+	clears   int
+}
+
+func (w *failedFlush) SetWriteDeadline(d time.Time) error {
+	w.deadline = d
+	if d.IsZero() {
+		w.clears++
+	}
+	return nil
+}
+func (w *failedFlush) FlushError() error {
+	if w.deadline.IsZero() {
+		return errors.New("no write deadline during flush")
+	}
+	return context.DeadlineExceeded
+}
+
+func TestSlowFlushFailureIsTerminalAndClearsDeadline(t *testing.T) {
+	w := &failedFlush{ResponseRecorder: httptest.NewRecorder()}
+	s := &deadlineSink{w: w, status: 200}
+	_, err := s.Write([]byte("data: first\n\n"))
+	if !errors.Is(err, context.DeadlineExceeded) || !s.started || w.clears != 1 || !w.deadline.IsZero() {
+		t.Fatalf("slow-flush state=%+v sink=%+v err=%v", w, s, err)
+	}
+	if _, err := s.Write([]byte("no second write")); !errors.Is(err, context.DeadlineExceeded) || strings.Contains(w.Body.String(), "second") {
+		t.Fatal("failed writer was reused")
+	}
+}
+
+func TestAttemptHTTPErrorClassesDoNotLeakPayload(t *testing.T) {
+	for _, tc := range []struct {
+		status         int
+		payload, class string
+		code           int64
+		queued         bool
+	}{
+		{429, `{"code":810003,"message":"private"}`, "paywall_queue", 810003, true},
+		{403, `{"error":{"action":{"kind":"pay-view"},"message":"private"}}`, "paywall_queue", 810001, false},
+		{402, `{"message":"Insufficient points: private"}`, "quota_exhausted", 810000, false},
+		{401, `{"error":{"code":410004,"message":"private"}}`, "auth_401", 410004, false},
+		{403, `{"message":"invalid token private"}`, "auth_401", 0, false},
+		{403, `<html>private`, "", 0, false},
+		{503, `<html>private`, "upstream_5xx", 0, false},
+		{302, ``, "", 0, false},
+	} {
+		err, _ := asAttemptError(&http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.payload))})
+		if tc.class == "" {
+			if err != nil {
+				t.Errorf("%d unexpected retry class: %v", tc.status, err)
+			}
+			continue
+		}
+		if err == nil || err.ErrorClass != tc.class || err.Queued != tc.queued || err.MessageSnippet != nil || tc.code != 0 && (err.UpstreamCode == nil || *err.UpstreamCode != tc.code) {
+			t.Errorf("%d classification mismatch: %+v", tc.status, err)
+		}
+	}
+}
+
+func TestRetryOnlyOnExplicitNodeDecisionAndPersistOnce(t *testing.T) {
+	for _, mode := range []string{"queue-then-ok", "reset-no-retry", "html-no-retry", "refused-before-write"} {
+		t.Run(mode, func(t *testing.T) {
+			var dispatches, retries, commitCalls, persisted atomic.Int32
+			d, _ := testDirectServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := dispatches.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body)
+				switch mode {
+				case "reset-no-retry":
+					panic(http.ErrAbortHandler)
+				case "html-no-retry":
+					w.Header().Set("Content-Type", "text/html")
+					io.WriteString(w, "<html>must not leak")
+				default:
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.Header().Set("Retry-After", "1")
+					w.Header().Set("X-9R-Internal", "private")
+					if n == 1 && mode == "queue-then-ok" {
+						io.WriteString(w, "event: zwork_queue\ndata: {\"status\":\"queueing\"}\n\n")
+						return
+					}
+					io.WriteString(w, streamText+streamFinish+streamSentinel)
+				}
+			}))
+			frame := func(attempt string) *http.Response {
+				spec := streamTestSpec(false)
+				direct := testDirectSpec()
+				spec.Upstream = direct.Upstream
+				spec.Upstream.Headers = map[string]string{"content-type": "application/json"}
+				spec.Timeouts.DialMS, spec.Timeouts.ResponseHeaderMS = direct.Timeouts.DialMS, direct.Timeouts.ResponseHeaderMS
+				spec.V, spec.Kind, spec.RequestID, spec.AttemptID, spec.BodyAction = 1, "pipeSpec", "req1", attempt, "replace"
+				spec.UsageMeta.Model, spec.UsageMeta.ConnectionID, spec.UsageMeta.Endpoint = "model", "connection1", "/v1/chat/completions"
+				spec.Normalization.ToolNameMap = map[string]string{}
+				spec.Normalization.CustomToolNames = []string{}
+				spec.ResponsePolicy.ForwardHeaders = []string{"retry-after"}
+				raw, err := ipcv1.EncodePipeFrame(spec, []byte(`{"stream":true}`), true)
+				if err != nil {
+					t.Errorf("frame: %v", err)
+					return &http.Response{StatusCode: 500, Body: http.NoBody, Header: make(http.Header)}
+				}
+				h := make(http.Header)
+				h.Set("X-9R-Action", "pipe")
+				h.Set("Content-Type", frameType)
+				return &http.Response{StatusCode: 200, ContentLength: int64(len(raw)), Header: h, Body: io.NopCloser(bytes.NewReader(raw))}
+			}
+			s := testIngress(t, 4096, func(req *http.Request) (*http.Response, error) {
+				defer req.Body.Close()
+				switch req.URL.Path {
+				case ipcv1.ResolvePath:
+					_, _ = io.Copy(io.Discard, req.Body)
+					return frame("attempt1"), nil
+				case ipcv1.AttemptErrorPath:
+					retries.Add(1)
+					errPayload, err := ipcv1.DecodeAttemptError(req.Body)
+					if err != nil || errPayload.ErrorClass != "paywall_queue" || !errPayload.Queued || errPayload.Seq != 1 || errPayload.AttemptID != "attempt1" {
+						t.Errorf("retry payload=%+v err=%v", errPayload, err)
+					}
+					return frame("attempt2"), nil
+				case ipcv1.CommitPath:
+					commit, err := ipcv1.DecodeCommit(req.Body)
+					if err != nil {
+						t.Errorf("commit payload=%+v err=%v", commit, err)
+					}
+					if commit.Outcome == "committed" {
+						commitCalls.Add(1)
+					}
+					return &http.Response{StatusCode: 204, Body: http.NoBody, Header: make(http.Header)}, nil
+				default:
+					return nil, errors.New("unexpected IPC path")
+				}
+			})
+			s.direct = d
+			s.cfg.MarkCommitted = func(context.Context) bool { return mode != "refused-before-write" }
+			s.cfg.SubmitUsage = func(_ context.Context, event ipcv1.PipeUsage) error {
+				persisted.Add(1)
+				if event.EventID != "req1/attempt2/final" || event.Outcome != "completed" || event.Tokens.Input == nil || *event.Tokens.Input != 40 || commitCalls.Load() != 1 || s.retained.Load() != 0 {
+					t.Errorf("unexpected durable terminal state: %+v", event)
+				}
+				return nil
+			}
+			req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"stream":true}`))
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, req)
+			if mode == "queue-then-ok" {
+				if dispatches.Load() != 2 || retries.Load() != 1 || persisted.Load() != 1 || w.Code != 200 || strings.Count(w.Body.String(), streamSentinel) != 1 || w.Header().Get("Retry-After") != "1" || w.Header().Get("X-9R-Internal") != "" {
+					t.Errorf("status=%d dispatches=%d retries=%d persisted=%d headers=%v body=%s", w.Code, dispatches.Load(), retries.Load(), persisted.Load(), w.Header(), w.Body.String())
+				}
+			} else if retries.Load() != 0 || persisted.Load() != 0 || dispatches.Load() != 1 || (w.Code != 502 && w.Code != 503) || strings.Contains(w.Body.String(), "must not leak") {
+				t.Errorf("status=%d dispatches=%d retries=%d persisted=%d", w.Code, dispatches.Load(), retries.Load(), persisted.Load())
+			}
+		})
+	}
+}
