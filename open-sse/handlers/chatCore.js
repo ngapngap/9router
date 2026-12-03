@@ -212,7 +212,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     stream = false;
   }
 
-  const reqLogger = await createRequestLogger(sourceFormat, targetFormat, model, !!beforeCanaryAttempt);
+  const reqLogger = await (beforeCanaryAttempt ? createRequestLogger(sourceFormat, targetFormat, model, true) : createRequestLogger(sourceFormat, targetFormat, model));
   if (clientRawRequest) reqLogger.logClientRawRequest(clientRawRequest.endpoint, clientRawRequest.body, clientRawRequest.headers);
   reqLogger.logRawRequest(body);
   log?.debug?.("FORMAT", `${sourceFormat} → ${targetFormat} | stream=${stream}`);
@@ -487,7 +487,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       const newCredentials = await refreshWithRetry(async () => {
         requestSignal?.throwIfAborted();
         if (beforeCanaryAttempt) proxyOptions = await beforeCanaryAttempt(executor, credentials, stream, true);
-        const result = await executor.refreshCredentials(credentials, log, proxyOptions, requestSignal);
+        const result = await executor.refreshCredentials(credentials, log, proxyOptions, ...(requestSignal ? [requestSignal] : []));
         if (result?.refreshToken && result.refreshToken !== credentials.refreshToken) {
           if (result.accessToken) credentials.accessToken = result.accessToken;
           credentials.refreshToken = result.refreshToken;
