@@ -1,0 +1,42 @@
+import { persistPipeUsageBatch } from "../db/repos/usageRepo.js";
+import { encodeUsageAcks, readUsageBatch } from "./ipcV1.mjs";
+
+const MAX_ACCEPTED_AGE_MS = 8 * 24 * 60 * 60 * 1000;
+const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+const failure = (error, status) => Response.json({ error }, {
+  status,
+  headers: { "cache-control": "no-store" },
+});
+
+// Caller must authenticate the dedicated UDS callback before entering here.
+export async function handlePipeUsage(request) {
+  const type = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+  if (type !== "application/x-ndjson" || request.headers.has("content-encoding")) {
+    return failure("invalid_usage_batch", 400);
+  }
+
+  let events;
+  try {
+    events = await readUsageBatch(request);
+    const now = Date.now();
+    if (!events.length || events.some(({ eventId, requestId, attemptId, usageMeta: m }) =>
+      requestId.includes("/") || attemptId.includes("/") || eventId !== `${requestId}/${attemptId}/final` ||
+      m.startedAtMs < now - MAX_ACCEPTED_AGE_MS || m.startedAtMs > now + MAX_CLOCK_SKEW_MS)) {
+      return failure("invalid_usage_batch", 400);
+    }
+  } catch {
+    return failure("invalid_usage_batch", 400);
+  }
+
+  try {
+    const eventIds = await persistPipeUsageBatch(events);
+    const encoded = encodeUsageAcks(eventIds.map((eventId) => ({ v: 1, kind: "usageAck", eventId })));
+    return new Response(encoded, {
+      headers: { "content-type": "application/x-ndjson", "cache-control": "no-store" },
+    });
+  } catch {
+    // No partial ACK and no data from a rejected event or SQLite exception.
+    return failure("usage_commit_failed", 503);
+  }
+}
