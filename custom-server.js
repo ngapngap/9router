@@ -124,10 +124,13 @@ function isInternalTarget(url) {
   return true;
 }
 
-const APP_CONTROL_HEADERS = new Set(["x-9r-cli-token", "x-9r-password", "x-9r-internal-models-fetch"]);
+const TCP_CONTROL_HEADERS = new Set(["x-9r-real-ip", "x-9r-via-proxy", "x-9r-peer-token",
+  "x-9r-ipc-token", "x-9r-action", "x-9r-orig-method", "x-9r-orig-path", "x-9r-orig-query", "x-9r-body-retained"]);
 function stripTcpControlHeaders(req) {
-  const remove = (key) => key.toLowerCase().startsWith("x-9r-") && !APP_CONTROL_HEADERS.has(key.toLowerCase());
+  const remove = (key) => TCP_CONTROL_HEADERS.has(key.toLowerCase()) || key.toLowerCase().startsWith("x-9r-go-");
   for (const key of Object.keys(req.headers)) if (remove(key)) delete req.headers[key];
+  const distinct = req.headersDistinct;
+  for (const key of Object.keys(distinct)) if (remove(key)) delete distinct[key];
   req.rawHeaders = req.rawHeaders.filter((_, i, raw) => !remove(raw[i - i % 2]));
 }
 
@@ -168,13 +171,17 @@ http.createServer = (...args) => {
     // Direct/public sockets remain keyed by the unspoofable peer address.
     const proxyIp = xRealIp || (xff ? String(xff).split(",")[0].trim() : "");
     const ip = isLoopbackProxy && proxyIp ? proxyIp : socketIp;
-    delete req.headers["x-9r-real-ip"];
     delete req.headers["x-forwarded-for"];
-    delete req.headers["x-9r-via-proxy"];
-    delete req.headers["x-9r-peer-token"];
-    req.headers["x-9r-real-ip"] = ip;
-    req.headers["x-9r-peer-token"] = PEER_TOKEN;
-    if (viaProxy) req.headers["x-9r-via-proxy"] = "1";
+    delete req.headersDistinct["x-forwarded-for"];
+    req.rawHeaders = req.rawHeaders.filter((_, i, raw) => raw[i - i % 2].toLowerCase() !== "x-forwarded-for");
+    const stamp = (name, value) => {
+      req.headers[name] = value;
+      req.headersDistinct[name] = [value];
+      req.rawHeaders.push(name, value);
+    };
+    stamp("x-9r-real-ip", ip);
+    stamp("x-9r-peer-token", PEER_TOKEN);
+    if (viaProxy) stamp("x-9r-via-proxy", "1");
     return trackRequest(handler(req, res));
   };
   const server = trackServer(origCreate(...rest, wrapped));
@@ -273,7 +280,12 @@ async function startPrivate(config, privatePeer) {
   const handle = privatePeer.createPrivateHandler({ token: config.token, peerToken: PEER_TOKEN,
     endpoints: ENDPOINTS, parseResolveHeaders, isInternalTarget, app: requestHandler,
     stopping: () => lifecycle.stopping });
-  server.on("request", (req, res) => trackRequest(handle(req, res)));
+  const dispatch = (req, res) => trackRequest(handle(req, res));
+  server.on("request", dispatch);
+  // Do not let Node auto-emit 100 Continue before private authentication.
+  // The supervisor strips Expect and never requires a private 100 response.
+  server.on("checkContinue", dispatch);
+  server.on("checkExpectation", dispatch);
   // h2c headers have already been stripped by Go. There is no private upgrade.
   server.on("upgrade", (_req, socket) => socket.destroy());
   if (!lifecycle.stopping) await privatePeer.listenPrivate(server, config.socketPath);

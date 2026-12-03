@@ -126,7 +126,11 @@ function authenticatePeer(req) {
 function restrictResponse(res, allowAction) {
   const writeHead = res.writeHead;
   const addTrailers = res.addTrailers;
-  const internal = (name) => name.toLowerCase().startsWith("x-9r-");
+  const writeEarlyHints = res.writeEarlyHints;
+  const internal = (name) => {
+    const lower = String(name).toLowerCase();
+    return lower.startsWith("x-9r-") || lower.startsWith("x-middleware-");
+  };
   const filter = (headers) => {
     if (Array.isArray(headers)) {
       return headers.filter((value, index) => !internal(headers[index - index % 2]));
@@ -153,6 +157,8 @@ function restrictResponse(res, allowAction) {
       : writeHead.call(this, status, filter(source));
   };
   res.addTrailers = function (headers) { return addTrailers.call(this, filter(headers)); };
+  res.writeEarlyHints = function (headers, callback) { return writeEarlyHints.call(this, filter(headers), callback); };
+  // ServerResponse.writeContinue()/writeProcessing() emit fixed status lines without headers.
 }
 
 function createPrivateHandler({ token, peerToken, endpoints, parseResolveHeaders, isInternalTarget, app, stopping }) {

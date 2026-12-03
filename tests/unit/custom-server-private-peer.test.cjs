@@ -71,7 +71,8 @@ test("resolve restores raw target and one request body; only its private action 
     for await (const chunk of req) chunks.push(chunk);
     calls.push({ url: req.url, headers: { ...req.headers }, raw: req.rawHeaders, body: Buffer.concat(chunks).toString() });
     res.setHeader("x-9r-peer-token", peerToken);
-    res.writeHead(200, { "x-9r-action": "pipe", "x-9r-extra": "private", "content-type": "application/octet-stream" });
+    res.writeHead(200, { "x-9r-action": "pipe", "x-9r-extra": "private",
+      "x-middleware-secret": "private", "content-type": "application/octet-stream" });
     res.end("frame");
   });
   const result = await send(remote, "/internal/resolve", { ...resolveHeaders, host: "router.example",
@@ -82,6 +83,7 @@ test("resolve restores raw target and one request body; only its private action 
   assert.equal(result.headers["x-9r-action"], "pipe");
   assert.equal(result.headers["x-9r-peer-token"], undefined);
   assert.equal(result.headers["x-9r-extra"], undefined);
+  assert.equal(result.headers["x-middleware-secret"], undefined);
   assert.equal(result.body, "frame");
   assert.equal(calls.length, 1);
   const [call] = calls;
@@ -141,13 +143,17 @@ test("TCP cannot reach private handlers or preserve client-supplied canary proof
     assert.equal(req.headers["x-9r-ipc-token"], undefined);
     assert.equal(req.headers["x-9r-go-peer"], undefined);
     assert.equal(req.headers["x-9r-go-internal"], undefined);
+    assert.equal(req.headers["x-9r-legacy-hint"], "keep");
+    assert.equal(req.headersDistinct["x-9r-go-internal"], undefined);
+    assert.deepEqual(req.headersDistinct["x-9r-peer-token"], [process.env.NINEROUTER_PEER_TOKEN]);
     assert.equal(req.rawHeaders.map((v) => v.toLowerCase()).includes("x-9r-ipc-token"), false);
     res.end("ok");
   });
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const remote = { host: "127.0.0.1", port: server.address().port };
-  const headers = { ...baseHeaders, "x-9r-go-peer": "1", "x-9r-go-internal": "/internal/usage" };
+  const headers = { ...baseHeaders, "x-9r-go-peer": "1", "x-9r-go-internal": "/internal/usage",
+    "x-9r-legacy-hint": "keep" };
   for (const pathname of ["/internal/usage", "/%69nternal/usage", "/app/../internal/resolve",
     "/%2569nternal/commit", "//internal/usage", "/internal%2Fattempt-error"]) {
     assert.equal((await send(remote, pathname, headers, "POST")).status, 404, pathname);
