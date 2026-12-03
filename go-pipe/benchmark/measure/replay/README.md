@@ -1,5 +1,7 @@
 # Offline gate #72 replay components
 
+See the [persistent replay adapter](ADAPTER.md) for the separate worker/supervisor lifecycle. It is not this one-request diagnostic path and still fails closed without an independently reviewed run-local attestor.
+
 **Not a runnable adapter and not acceptance evidence.** The `pipereplay` worker processes one local request and exits. This collector checks its reports against a deterministic gate job and packages components for later review. It does not launch any processes, create any cgroups, generate approvals, run timed windows, or write `observation.json`. Do not register this tool as an adapter or use single-request worker execution as a persistent-process CPU benchmark.
 
 Build the worker from `go-pipe/benchmark` with approved Go (example):

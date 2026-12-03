@@ -153,7 +153,7 @@ class PreflightTests(unittest.TestCase):
         self.path = self.root / "plan.json"
         self.sandbox = {variant: self.receipt(f"sandbox-{variant}.json", kind="reviewed-local-adapter-sandbox",
                         planSha256=plan_hash, configSha256=configs[variant]["sha256"], variant=variant, **p.driver.SAFETY)
-                        for variant in p.gate.FULL}
+                        for variant in self.configs}
         self.receipt("approval.json", planSha256=plan_hash, adapterSandboxReceipts=self.sandbox,
                      **dict.fromkeys(p.APPROVAL_FLAGS, True))
 
@@ -222,6 +222,48 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(report["sections"]["parity"]["errors"][0]["key"], "review.parity.goldenEvidence")
         self.assertEqual(report["sections"]["slim"]["errors"][0]["key"], "adapterRuntimeConfigs.slim.supervisor")
+
+    def stage_replay(self):
+        source = self.put("staged/replay/main.py", (p.HERE / "replay/main.py").read_bytes(), True)
+        modules = {key: self.put("staged/" + key, (p.HERE / key).read_bytes()) for key in p.REPLAY_MODULES}
+        for variant in p.gate.REPLAY:
+            self.plan["adapters"][variant].update(executable=source, args=["--config", variant + ".json"])
+            cfg = self.configs[variant] = dict(self.configs["go-uds"], variant=variant, ref=self.refs[variant], modules=modules)
+            worker = self.put(variant + "-go", b"\x7fELF" + variant.encode(), True)
+            cfg["workers"] = {"go": dict(executable=worker, buildReceipt=self.receipt(
+                variant + "-build.json", kind="reviewed-local-adapter-build", variant=variant, ref=cfg["ref"],
+                role="go", executableSha256=worker["sha256"], buildAndEntrypointVerified=True))}
+        self.save()
+
+    def test_replay_contract_for_both_drivers(self):
+        self.stage_replay()
+        report, code = self.inspect_linux()
+        self.assertEqual(code, 0, report)
+        for variant in p.gate.REPLAY:
+            self.assertEqual(report["sections"][variant]["status"], "PASS")
+
+    def test_replay_preflight_reports_stub_build_sandbox_and_cgroup(self):
+        self.stage_replay()
+        pure, uds = "go-pure-replay", "go-uds-replay"
+        self.configs[pure]["supervisor"] = self.put("replay-stub",
+            b"\x7fELF" + b"x" * ((128 << 10) - 8) + p.REPLAY_STUB, True)
+        self.save()
+        (self.root / (uds + "-build.json")).unlink()
+        (self.root / ("sandbox-" + pure + ".json")).unlink()
+        (Path(self.configs[uds]["cgroup"]) / "cgroup.events").write_bytes(b"populated 1\n")
+        report, code = self.inspect_linux()
+        self.assertEqual(code, 2)
+        keys = {e["key"] for section in report["sections"].values() for e in section["errors"]}
+        self.assertTrue({f"adapterRuntimeConfigs.{pure}.supervisor", f"adapterRuntimeConfigs.{uds}.workers.go.buildReceipt",
+                         f"localApprovalFile.adapterSandboxReceipts.{pure}", f"adapterRuntimeConfigs.{uds}.cgroup"} <= keys, keys)
+
+    def test_offline_runner_is_not_adapter(self):
+        offline = (p.HERE / "replay/run-offline.py").read_bytes()
+        self.plan["adapters"]["go-pure-replay"]["executable"] = self.put("renamed-offline", offline, True)
+        self.save()
+        report, code = p.inspect(self.path)
+        self.assertEqual(code, 2)
+        self.assertEqual(report["sections"]["go-pure-replay"]["errors"][0]["key"], "adapters.go-pure-replay.executable")
 
     def test_cli_without_B_does_not_write_bytecode_or_inputs(self):
         tree = self.root / "cli"

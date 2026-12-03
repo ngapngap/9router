@@ -23,7 +23,9 @@ APPROVAL_FLAGS = (
     "approvedForLocalExecution", "noProductionOrExternalNetwork", "sandboxEgressDisabled",
 )
 STUB = b"approved serving and instrumentation backend not implemented"
-OFFLINE = ("adapter/main.py", "replay/collect.py", "replay/run_offline.py")
+REPLAY_STUB = b"approved run-local profile and isolation attestor not implemented"
+REPLAY_MODULES = ("gate.py", "golden_evidence.py", "runtime_evidence.py", "adapter/evidence.py", "replay/evidence.py")
+OFFLINE = ("adapter/main.py", "replay/collect.py", "replay/run-offline.py", "replay/run_offline.py")
 REF = re.compile(r"(?:git:[0-9a-f]{40}|sha256:[0-9a-f]{64})")
 
 
@@ -210,8 +212,10 @@ def elf(path, supervisor=False):
         if supervisor:
             tail = b""
             for block in iter(lambda: f.read(128 * 1024), b""):
-                gate.require(STUB not in tail + block, "known protocol-only supervisor")
-                tail = (tail + block)[-(len(STUB) - 1):]
+                window = tail + block
+                gate.require(not any(marker in window for marker in (STUB, REPLAY_STUB)),
+                             "known incomplete supervisor")
+                tail = window[-(max(len(STUB), len(REPLAY_STUB)) - 1):]
     return path
 
 
@@ -245,8 +249,13 @@ def adapter_checks(report, root, plan, plan_hash, approval, name):
     check(name, prefix + ".ref", pinned_ref, "Missing immutable Git or image ref.")
     check(name, prefix + ".args", arguments, "Missing or invalid adapter argument list.")
     path = check(name, prefix + ".executable", runner, "Missing/non-executable adapter, hash mismatch, or wrong driver type.")
-    if name in gate.REPLAY:
-        return None
+    replay = name in gate.REPLAY
+    if replay:
+        local = HERE / "replay/main.py"
+        if path is None or not local.is_file() or plan["adapters"][name]["executable"]["sha256"] != gate.sha_file(local):
+            return None  # Other replay drivers have their own reviewed runtime contract.
+    roles = {"go"} if replay else driver.ROLES[name]
+    modules = REPLAY_MODULES if replay else MODULES
 
     def config():
         descriptor = plan["adapterRuntimeConfigs"][name]
@@ -264,10 +273,10 @@ def adapter_checks(report, root, plan, plan_hash, approval, name):
                          "unbound driver argv")
         check(name, cfg_key + ".binding", binding, "Runtime schema, variant/ref, or exact --config argv mismatch.")
         check(name, cfg_key + ".supervisor", lambda: elf(gate.artifact(root, cfg["supervisor"]), True),
-              "Missing/invalid executable ELF supervisor, or known protocol-only build.")
-        check(name, cfg_key + ".workers", lambda: driver.require_fields(cfg["workers"], driver.ROLES[name], "roles"),
+              "Missing/invalid executable ELF supervisor, or known incomplete supervisor build.")
+        check(name, cfg_key + ".workers", lambda: driver.require_fields(cfg["workers"], roles, "roles"),
               "Expected exact reviewed Node/Go worker roles.")
-        for role in sorted(driver.ROLES[name]):
+        for role in sorted(roles):
             key = cfg_key + ".workers." + role
             def worker():
                 entry = cfg["workers"][role]
@@ -283,16 +292,15 @@ def adapter_checks(report, root, plan, plan_hash, approval, name):
                 "role": role, "executableSha256": entry["executable"]["sha256"],
                 "buildAndEntrypointVerified": True,
             }), "Missing/mismatched independently reviewed worker build and entrypoint receipt.")
-        check(name, cfg_key + ".modules", lambda: driver.require_fields(cfg["modules"], MODULES, "modules"),
+        check(name, cfg_key + ".modules", lambda: driver.require_fields(cfg["modules"], modules, "modules"),
               "Expected exactly five companion source pins.")
         if path is not None:
-            for module in MODULES:
+            for module in modules:
                 def companion():
-                    parent = path.parent if module in ("client.py", "evidence.py") else path.parent.parent
+                    rel = "adapter/" + module if not replay and module in ("client.py", "evidence.py") else module
                     staged = gate.artifact(root, cfg["modules"][module])
-                    gate.require(staged == parent / module and gate.sha_file(HERE / (
-                        "adapter/" + module if module in ("client.py", "evidence.py") else module
-                    )) == cfg["modules"][module]["sha256"], "companion path or revision mismatch")
+                    gate.require(staged == path.parent.parent / rel and gate.sha_file(HERE / rel)
+                                 == cfg["modules"][module]["sha256"], "companion path or revision mismatch")
                 check(name, cfg_key + ".modules." + module, companion,
                       "Missing, hash-mismatched, or not the expected driver-relative companion source.")
     if approval is not None:
@@ -373,13 +381,12 @@ def inspect(path, check_cgroup=False):
             visible = check("linuxCgroup", "linuxCgroup.mount", mount,
                             "Linux with the full visible cgroup-v2 hierarchy is required.")
             if visible is not None:
-                for name in gate.FULL:
-                    cfg = configs[name]
+                for name, cfg in configs.items():
                     if cfg is not None:
                         check("linuxCgroup", f"adapterRuntimeConfigs.{name}.cgroup",
                               lambda: cgroup_leaf(cfg["cgroup"], plan["profile"]),
                               "Leaf invalid/occupied, has descendants, contains caller, lacks counters, or controls differ.")
-                if not any(configs[name] is not None for name in gate.FULL):
+                if not any(cfg is not None for cfg in configs.values()):
                     report.skip("linuxCgroup", "No readable runtime config exposes a leaf to inspect.")
         else:
             report.skip("linuxCgroup", "Optional Linux cgroup checks not requested.")
