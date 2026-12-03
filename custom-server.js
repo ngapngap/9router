@@ -32,7 +32,14 @@ function trackRequest(result) {
   return result;
 }
 
-function installSignalHandlers({ drainMs = SHUTDOWN_DRAIN_MS, timeoutMs = SHUTDOWN_TIMEOUT_MS } = {}) {
+function installSignalHandlers({ drainMs = SHUTDOWN_DRAIN_MS, timeoutMs = SHUTDOWN_TIMEOUT_MS, supervisorFd } = {}) {
+  function reportSupervisor(message) {
+    try {
+      return fs.writeSync(supervisorFd, message) === Buffer.byteLength(message);
+    } catch {
+      return false;
+    }
+  }
   const shutdown = () => {
     if (shutdownPromise) return shutdownPromise;
     lifecycle.stopping = true;
@@ -72,6 +79,7 @@ function installSignalHandlers({ drainMs = SHUTDOWN_DRAIN_MS, timeoutMs = SHUTDO
       await stopping;
       await runPhase(lifecycle.flush, "flush");
       await runPhase(lifecycle.close, "close");
+      if (!failed && supervisorFd !== undefined && !reportSupervisor("drained\n")) failed = true;
       clearTimeout(hardDeadline);
       process.exit(failed ? 1 : 0);
     })().catch((error) => {
@@ -83,7 +91,54 @@ function installSignalHandlers({ drainMs = SHUTDOWN_DRAIN_MS, timeoutMs = SHUTDO
   // Keep both handlers installed: a second signal must not bypass the drain.
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
-  lifecycle.shutdown = shutdown;
+  lifecycle.supervised = supervisorFd !== undefined;
+  let requested = false;
+  lifecycle.shutdown = supervisorFd === undefined ? shutdown : () => {
+    if (requested) return true;
+    requested = reportSupervisor("shutdown\n");
+    if (!requested) console.error("[Shutdown] Could not signal supervisor");
+    return requested;
+  };
+}
+
+// Reject the reserved IPC namespace before Next can normalize or route it.
+function isInternalTarget(url) {
+  let candidate = String(url || "").split(/[?#]/, 1)[0];
+  // Absolute form can be parsed by intermediaries as well as origin form.
+  candidate = candidate.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/\\]*/i, "");
+  for (let i = 0; i < 8; i++) {
+    const pathname = path.posix.normalize(`/${candidate.replace(/\\/g, "/")}`).toLowerCase();
+    if (pathname === "/internal" || pathname.startsWith("/internal/")) return true;
+    if (!candidate.includes("%")) return false;
+    try {
+      const decoded = decodeURIComponent(candidate);
+      if (decoded === candidate) return false;
+      candidate = decoded.split(/[?#]/, 1)[0];
+    } catch {
+      // A malformed escape elsewhere cannot conceal an otherwise reserved segment.
+      const decoded = candidate.replace(/%([\da-f]{2})/gi, (_part, byte) => String.fromCharCode(parseInt(byte, 16)));
+      if (decoded === candidate) return false;
+      candidate = decoded.split(/[?#]/, 1)[0];
+    }
+  }
+  return true;
+}
+
+const APP_CONTROL_HEADERS = new Set(["x-9r-cli-token", "x-9r-password", "x-9r-internal-models-fetch"]);
+function stripTcpControlHeaders(req) {
+  const remove = (key) => key.toLowerCase().startsWith("x-9r-") && !APP_CONTROL_HEADERS.has(key.toLowerCase());
+  for (const key of Object.keys(req.headers)) if (remove(key)) delete req.headers[key];
+  req.rawHeaders = req.rawHeaders.filter((_, i, raw) => !remove(raw[i - i % 2]));
+}
+
+function trackServer(server) {
+  server.on("listening", () => servers.add(server));
+  server.on("close", () => servers.delete(server));
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  return server;
 }
 
 // Wrap Next standalone HTTP server: derive client IP from the TCP socket
@@ -99,6 +154,11 @@ http.createServer = (...args) => {
       res.end();
       return;
     }
+    if (isInternalTarget(req.url)) {
+      res.writeHead(404, { Connection: "close" });
+      return res.end();
+    }
+    stripTcpControlHeaders(req);
     const socketIp = req.socket && req.socket.remoteAddress ? req.socket.remoteAddress : "";
     const xff = req.headers["x-forwarded-for"];
     const xRealIp = req.headers["x-real-ip"];
@@ -117,17 +177,15 @@ http.createServer = (...args) => {
     if (viaProxy) req.headers["x-9r-via-proxy"] = "1";
     return trackRequest(handler(req, res));
   };
-  const server = origCreate(...rest, wrapped);
-  server.on("listening", () => servers.add(server));
-  server.on("close", () => servers.delete(server));
-  server.on("connection", (socket) => {
-    sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
-  });
+  const server = trackServer(origCreate(...rest, wrapped));
   const origEmit = server.emit;
   // JBR 25 sends h2c upgrades that the HTTP/1.1 server would otherwise close.
   server.emit = function (event, ...eventArgs) {
     const [req, socket, head] = eventArgs;
+    if (event === "upgrade" && isInternalTarget(req.url)) {
+      socket.destroy();
+      return true;
+    }
     if (event !== "upgrade" || String(req.headers.upgrade || "").toLowerCase() !== "h2c") {
       return origEmit.call(this, event, ...eventArgs);
     }
@@ -191,20 +249,68 @@ http.createServer = (...args) => {
   return server;
 };
 
-module.exports = { installSignalHandlers };
+async function startPrivate(config, privatePeer) {
+  const dir = __dirname;
+  process.env.NODE_ENV = "production";
+  // Next router debug logs raw URL/headers, including the application peer proof.
+  delete process.env.DEBUG;
+  process.chdir(dir);
+  const nextConfig = JSON.parse(fs.readFileSync(path.join(dir, ".next", "required-server-files.json"), "utf8")).config;
+  if (nextConfig?.output !== "standalone") throw new Error("Private ingress requires a standalone Next build");
+  process.env.__NEXT_PRIVATE_STANDALONE_CONFIG = JSON.stringify(nextConfig);
+  const port = Number(process.env.PORT || "20128");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid ingress origin port");
+  // Next still needs an HTTP origin for its retained proxy/router. This does
+  // not create a listener (the same port belongs to the Go supervisor).
+  const hostname = "localhost";
+  process.env.PORT = String(port);
+  process.env.__NEXT_PRIVATE_ORIGIN = `http://${hostname}:${port}`;
+  const { getRequestHandlers } = require("next/dist/server/lib/start-server");
+  const { ENDPOINTS, parseResolveHeaders } = await import("./src/lib/goPipe/ipcV1.mjs");
+  const server = trackServer(origCreate({ maxHeaderSize: 64 * 1024, headersTimeout: 20_000,
+    requestTimeout: 0, keepAliveTimeout: 75_000 }));
+  const { requestHandler } = await getRequestHandlers({ dir, port, hostname, isDev: false, server });
+  const handle = privatePeer.createPrivateHandler({ token: config.token, peerToken: PEER_TOKEN,
+    endpoints: ENDPOINTS, parseResolveHeaders, isInternalTarget, app: requestHandler,
+    stopping: () => lifecycle.stopping });
+  server.on("request", (req, res) => trackRequest(handle(req, res)));
+  // h2c headers have already been stripped by Go. There is no private upgrade.
+  server.on("upgrade", (_req, socket) => socket.destroy());
+  if (!lifecycle.stopping) await privatePeer.listenPrivate(server, config.socketPath);
+}
+
+module.exports = { installSignalHandlers, isInternalTarget };
 
 if (require.main === module) {
   // Next must not race our application-level drain and DB shutdown.
   process.env.NEXT_MANUAL_SIG_HANDLE = "1";
-  installSignalHandlers();
-  const standalone = path.join(__dirname, "server.js");
-  if (fs.existsSync(standalone)) {
-    require(standalone);
+  if (["NINEROUTER_IPC_SOCKET", "NINEROUTER_IPC_TOKEN", "NINEROUTER_SUPERVISOR_FD"]
+    .some((key) => process.env[key] !== undefined)) {
+    try {
+      const privatePeer = require("./src/lib/goPipe/privatePeer.cjs");
+      const config = privatePeer.readPrivateConfig();
+      // No application code or subprocess needs the IPC token after startup.
+      delete process.env.NINEROUTER_IPC_TOKEN;
+      installSignalHandlers({ supervisorFd: config.supervisorFd });
+      startPrivate(config, privatePeer).catch(() => {
+        console.error("[Ingress] Could not start private Node listener");
+        process.exit(1);
+      });
+    } catch {
+      console.error("[Ingress] Invalid private Node listener configuration");
+      process.exit(1);
+    }
   } else {
-    // Repo checkout has no standalone build next to us. `next start` builds its HTTP
-    // server in-process, so the wrapper above still sanitizes every request.
-    const nextBin = require.resolve("next/dist/bin/next");
-    process.argv = [process.argv[0], nextBin, "start", ...process.argv.slice(2)];
-    require(nextBin);
+    installSignalHandlers();
+    const standalone = path.join(__dirname, "server.js");
+    if (fs.existsSync(standalone)) {
+      require(standalone);
+    } else {
+      // Repo checkout has no standalone build next to us. `next start` builds its HTTP
+      // server in-process, so the wrapper above still sanitizes every request.
+      const nextBin = require.resolve("next/dist/bin/next");
+      process.argv = [process.argv[0], nextBin, "start", ...process.argv.slice(2)];
+      require(nextBin);
+    }
   }
 }

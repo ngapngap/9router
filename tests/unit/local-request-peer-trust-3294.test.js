@@ -34,7 +34,7 @@ vi.mock("@/lib/auth/dashboardSession", () => ({
 }));
 
 const { proxy } = await import("../../src/dashboardGuard.js");
-const { hasTrustedPeerHeaders } = await import("../../src/lib/auth/trustedPeer.js");
+const { hasTrustedPeerHeaders, hasTrustedPipeHeaders, isTrustedPipeCallback } = await import("../../src/lib/auth/trustedPeer.js");
 const { getClientIp } = await import("../../src/lib/auth/loginLimiter.js");
 
 const PEER_TOKEN = "peer-token-fixture";
@@ -186,6 +186,38 @@ describe("peer header trust", () => {
     expect(response.body.error).toBe("Local only: CLI token required");
   });
 
+  it("binds private callbacks to the authenticated listener and exact route", () => {
+    const accepted = request("/internal/usage", { "x-9r-peer-token": PEER_TOKEN,
+      "x-9r-go-peer": "1", "x-9r-go-internal": "/internal/usage" });
+    expect(hasTrustedPipeHeaders(accepted)).toBe(true);
+    expect(isTrustedPipeCallback(accepted, "/internal/usage")).toBe(true);
+    expect(isTrustedPipeCallback(accepted, "/internal/commit")).toBe(false);
+    accepted.headers.delete("x-9r-go-peer");
+    expect(isTrustedPipeCallback(accepted, "/internal/usage")).toBe(false);
+    accepted.headers.set("x-9r-go-peer", "1");
+    accepted.headers.set("x-9r-peer-token", "wrong");
+    expect(isTrustedPipeCallback(accepted, "/internal/usage")).toBe(false);
+  });
+
+  it("does not grant locality to a stamped reverse proxy with a loopback IP", async () => {
+    mocks.getSettings.mockResolvedValue({ requireLogin: false, requireApiKey: false });
+    const relayed = { host: "localhost:20128", "x-9r-real-ip": "127.0.0.1", "x-9r-via-proxy": "1",
+      "x-9r-peer-token": PEER_TOKEN, "x-9r-go-peer": "1" };
+    expect((await proxy(request("/responses", relayed))).status).toBe(401);
+    expect((await proxy(request("/api/mcp/filesystem/sse", relayed))).status).toBe(403);
+  });
+
+  it("requires a valid key once for authenticated remote ingress even when API keys are not required locally", async () => {
+    mocks.getSettings.mockResolvedValue({ requireApiKey: false });
+    const stamped = { host: "localhost", "x-9r-real-ip": "203.0.113.9", "x-9r-peer-token": PEER_TOKEN,
+      "x-9r-go-peer": "1", "x-9r-go-resolve": "1" };
+    expect((await proxy(request("/v1/chat/completions", stamped))).status).toBe(401);
+    expect(mocks.validateApiKey).not.toHaveBeenCalled();
+    mocks.validateApiKey.mockResolvedValue(true);
+    expect(await proxy(request("/v1/chat/completions", { ...stamped, authorization: "Bearer test-key" }))).toBe(mocks.nextResponse);
+    expect(mocks.validateApiKey).toHaveBeenCalledExactlyOnceWith("test-key");
+  });
+
   it("accepts the legacy Host fallback only in development", async () => {
     process.env.NODE_ENV = "development";
 
@@ -221,6 +253,13 @@ describe("login limiter client IP", () => {
     }));
 
     expect(ip).toBe("203.0.113.9");
+  });
+
+  it("keeps authenticated ingress peers in distinct login buckets", () => {
+    const bucket = (ip) => getClientIp(request("/api/auth/login", { "x-9r-real-ip": ip,
+      "x-9r-peer-token": PEER_TOKEN, "x-9r-go-peer": "1", "x-forwarded-for": "127.0.0.1" }));
+    expect(bucket("203.0.113.9")).toBe("203.0.113.9");
+    expect(bucket("198.51.100.7")).toBe("198.51.100.7");
   });
 
   it("still honours TRUST_PROXY for operators fronting 9router with a reverse proxy", () => {
