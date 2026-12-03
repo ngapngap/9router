@@ -15,7 +15,13 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
-from golden_evidence import ORACLE_REF, verify_go, verify_node
+from golden_evidence import (
+    DUPLICATE_DONE_CASE,
+    ORACLE_REF,
+    done_lines,
+    verify_go,
+    verify_node,
+)
 from runtime_evidence import verify_runtime
 
 FULL = ("slim", "gdoa-coalesced", "go-uds")
@@ -200,17 +206,22 @@ def load_plan(path):
         require(
             case["purpose"] in ("measure", "queue", "edge"), "invalid fixture purpose"
         )
+        require(
+            "comparison" not in case,
+            "historical comparison overrides are not eligible for the fresh fixture matrix",
+        )
+        paths = {}
         for field in ("request", "upstream", "chunks"):
             integer(case[field]["bytes"], f"fixture {field} bytes")
-            artifact(manifest.parent, case[field])
-        if "comparison" in case:
+            paths[field] = artifact(manifest.parent, case[field])
+        if case_id == DUPLICATE_DONE_CASE:
             require(
-                case["comparison"] == "spec-single-done"
-                and case_id == "autoclaw-duplicate-done-edge"
-                and case["origin"] == "synthetic"
+                case["origin"] == "synthetic"
                 and case["route"] == "autoclaw-direct"
-                and case["purpose"] == "edge",
-                "unsupported semantic divergence exception",
+                and case["purpose"] == "edge"
+                and case["expectedStatus"] == 200
+                and len(done_lines(paths["upstream"])) == 2,
+                "required duplicate-DONE fixture must contain two upstream sentinels",
             )
         cases[case_id] = case
     require(cases, "no fixtures")
@@ -225,7 +236,10 @@ def load_plan(path):
         integer(lane["mixCount"], f"invalid mix count for {case_id}", 1)
         require(type(lane["eligible"]) is bool, "eligibility must be explicit")
         fixture = cases[case_id]
-        require("comparison" not in fixture, "known Spec divergence is non-timed only")
+        require(
+            case_id != DUPLICATE_DONE_CASE,
+            "duplicate-DONE parity witness is non-timed only",
+        )
         if lane["eligible"]:
             require(
                 fixture["usageSource"] == "reported"
@@ -732,27 +746,11 @@ def reduce_gate(plan, cases, runs, root):
         ),
         "missing queue/protocol edge golden evidence",
     )
-    divergences = sorted(
-        k for k, c in cases.items() if c.get("comparison") == "spec-single-done"
-    )
-    require(
-        cases.get("autoclaw-duplicate-done-edge", {}).get("comparison")
-        == "spec-single-done",
-        "missing required duplicate-DONE Spec divergence witness",
-    )
     checks = {
         "semantic_goldens": decision(
-            golden_outcome == "pass" and passed == tests,
-            passed=passed,
-            required=tests,
-            knownSpecDivergences=divergences,
+            golden_outcome == "pass" and passed == tests, passed=passed, required=tests
         )
     }
-    if divergences:
-        checks["semantic_goldens"]["status"] = "INDETERMINATE"
-        checks["semantic_goldens"]["reason"] = (
-            "known unresolved Node/Spec difference is not exact semantic parity"
-        )
     for mode in REPLAY:
         # Conservative: all repeats must meet the strict threshold, never the fastest repeat alone.
         upper = max(s["cpuUsPerToken"] for s in runs[authentic, mode])

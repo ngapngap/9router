@@ -46,7 +46,6 @@ class GateChecks(unittest.TestCase):
                 "autoclaw-duplicate-done-edge": {
                     "route": "autoclaw-direct",
                     "purpose": "edge",
-                    "comparison": "spec-single-done",
                     "promptBytes": 1,
                     "outputTokens": None,
                 },
@@ -208,6 +207,11 @@ class GateChecks(unittest.TestCase):
         with self.assertRaises(KeyError):
             gate.reduce_gate(self.plan, self.cases, self.runs, self.root)
 
+    def test_duplicate_done_case_cannot_be_omitted(self):
+        del self.cases[gate.DUPLICATE_DONE_CASE]
+        with self.assertRaisesRegex(gate.Invalid, "missing queue/protocol edge"):
+            self.reduce()
+
     def test_each_required_tier_on_each_route(self):
         del self.cases["chat-responses-3000"]
         with self.assertRaisesRegex(gate.Invalid, "chat-responses 250 KB × 3000"):
@@ -225,15 +229,8 @@ class GateChecks(unittest.TestCase):
 
     def test_inclusive_speed_coverage_and_full_mix_boundaries(self):
         checks = self.reduce()
-        self.assertTrue(
-            all(
-                v["status"] == "PASS"
-                for k, v in checks.items()
-                if k != "semantic_goldens"
-            )
-        )
-        self.assertEqual(checks["semantic_goldens"]["status"], "INDETERMINATE")
-        self.assertEqual(gate.overall_status([], checks), "INDETERMINATE")
+        self.assertTrue(all(v["status"] == "PASS" for v in checks.values()))
+        self.assertEqual(gate.overall_status([], checks), "PASS")
         self.assertEqual(checks["full_mix"]["upperVsCoalesced"], Fraction(2, 5))
         self.assertEqual(
             checks["eligible_cpu_coverage"]["lowerBaselineCpuShare"], Fraction(3, 5)

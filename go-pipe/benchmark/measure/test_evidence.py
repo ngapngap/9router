@@ -6,7 +6,14 @@ import unittest
 from pathlib import Path
 
 import gate
-from golden_evidence import GO_PACKAGE, GO_TEST, verify_go
+from golden_evidence import (
+    GO_PACKAGE,
+    GO_TEST,
+    done_lines,
+    verify_done_output,
+    verify_go,
+    verify_node,
+)
 from runtime_evidence import read_hierarchy, read_workers
 
 
@@ -19,7 +26,7 @@ class EvidenceTests(unittest.TestCase):
 
     def write(self, path, text):
         file = self.root / path
-        file.write_text(text, encoding="utf-8")
+        file.write_bytes(text.encode("utf-8"))
         return {"file": path, "sha256": gate.sha_file(file)}
 
     def go_result(self, case="pass", binding=None, truncate=False):
@@ -68,6 +75,33 @@ class EvidenceTests(unittest.TestCase):
                 self.assertRaisesRegex(gate.Invalid, message),
             ):
                 self.go_result(**options)
+
+    def test_node_done_witness_requires_one_exact_wire_sentinel(self):
+        path = self.root / "node.sse"
+        self.write("node.sse", "data: [DONE]\n\ndata: [DONE]\n\n")
+        self.assertEqual(len(done_lines(path)), 2)
+        with self.assertRaisesRegex(gate.Invalid, "exactly preserve one"):
+            verify_done_output(path, gate.require)
+        self.write("node.sse", "data:[DONE]\n\n")
+        with self.assertRaisesRegex(gate.Invalid, "exactly preserve one"):
+            verify_done_output(path, gate.require)
+        self.write("node.sse", "data: [DONE]\n\n")
+        verify_done_output(path, gate.require)
+
+    def test_historical_node_oracle_is_rejected_before_its_receipt(self):
+        historical = "f8e2f10622151c30a19ab53e4111f8b6b3daab6b"
+        case = {"schemaVersion": 1, "sourceRef": historical}
+        report = self.write("goldens.json", json.dumps(case))
+        with self.assertRaisesRegex(gate.Invalid, "source pin"):
+            verify_node(
+                self.root,
+                {"goldenReport": report},
+                {},
+                "",
+                gate.artifact,
+                gate.read_json,
+                gate.require,
+            )
 
     def test_parent_cgroup_tighter_than_equal_leaf_is_not_comparable(self):
         leaf_quota = self.write("leaf-cpu.max", "50000 100000\n")

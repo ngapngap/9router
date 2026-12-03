@@ -2,11 +2,12 @@
 
 import re
 
-ORACLE_REF = "f8e2f10622151c30a19ab53e4111f8b6b3daab6b"
+ORACLE_REF = "15e4e8d74f571d433b42c2b8ce4c128e43235f31"
 ORACLE_SCOPE = "in-memory post-P1 Node stream oracle; not quota, DB, policy, HTTP, or timed benchmark evidence"
 ORACLE_CLOCK = 1796200000000
 GO_PACKAGE = "nine-router/go-pipe/benchmark"
 GO_TEST = "TestCapturedNodeGoldenParity"
+DUPLICATE_DONE_CASE = "autoclaw-duplicate-done-edge"
 P1_POLICY = {
     "tests/unit/autoclaw-queue-refusal.test.js": (
         "turns a 200 queue stream into a 429 rate limit",
@@ -23,7 +24,31 @@ P1_POLICY = {
         "stores and bills a labelled raw estimate while the wire carries its own buffered copy",
         "uses a late reported trailer rather than folding it into an earlier wire estimate",
     ),
+    "tests/unit/passthrough-single-done.test.js": (
+        "drops a duplicate [DONE] in the same upstream chunk",
+        "drops a duplicate [DONE] split across upstream chunks",
+        "keeps trailing usage and other frames in order after duplicate [DONE]",
+        "drops a duplicate [DONE] left in the EOF buffer",
+        "emits the sentinel itself when upstream never sent one",
+    ),
 }
+
+
+def done_lines(path):
+    return [
+        line
+        for line in path.read_bytes().splitlines(keepends=True)
+        if line.startswith(b"data:") and line[5:].strip() == b"[DONE]"
+    ]
+
+
+def verify_done_output(path, require):
+    wire = path.read_bytes()
+    require(
+        done_lines(path) == [b"data: [DONE]\n"]
+        and re.search(rb"(?:^|\n)data: \[DONE\]\n\n", wire),
+        "duplicate-DONE witness must exactly preserve one Node output sentinel",
+    )
 
 
 def verify_node(root, review, cases, fixture_hash, artifact, read_json, require):
@@ -132,16 +157,12 @@ def verify_node(root, review, cases, fixture_hash, artifact, read_json, require)
             "missing Node golden wire bytes",
         )
         require(
-            row.get("comparison") == case.get("comparison"),
-            "Node/Spec comparison mode mismatch",
+            "comparison" not in row and "comparison" not in case,
+            "historical comparison overrides are not eligible for fresh oracle evidence",
         )
         wire_path = artifact(golden_path.parent, wire)
-        if case.get("comparison") == "spec-single-done":
-            wire_lines = wire_path.read_bytes().splitlines()
-            require(
-                sum(line.strip() == b"data: [DONE]" for line in wire_lines) == 2,
-                "known duplicate-DONE witness must preserve both Node sentinels",
-            )
+        if case_id == DUPLICATE_DONE_CASE:
+            verify_done_output(wire_path, require)
     require(checked == set(cases), "incomplete Node golden matrix")
     return checked
 
