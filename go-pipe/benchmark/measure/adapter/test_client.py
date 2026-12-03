@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from itertools import count
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -197,8 +198,13 @@ class ClientContract(unittest.TestCase):
         conn = MagicMock()
         conn.sock.getpeername.return_value = ("127.0.0.1", 19876)
         conn.getresponse.return_value = self.response(case, body)
-        deadline = client.monotonic_ns() + 2_000_000_000
-        with patch.object(client, "_Loopback", return_value=conn) as open_connection:
+        # The mocked I/O can finish within a single platform clock tick.
+        clock = count(1_000_000, 1_000)
+        deadline = 2_001_000_000
+        with (
+            patch.object(client, "monotonic_ns", side_effect=clock),
+            patch.object(client, "_Loopback", return_value=conn) as open_connection,
+        ):
             result = client._request(
                 19876,
                 "benchmark-fixture-" + "1" * 32,

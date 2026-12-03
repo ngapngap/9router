@@ -585,7 +585,7 @@ def summarize(samples):
     return summary
 
 
-def decision(passed, **metrics):
+def decision(passed, /, **metrics):
     return {"status": "PASS" if passed else "FAIL", **metrics}
 
 
