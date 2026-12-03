@@ -23,6 +23,9 @@ const (
 )
 
 func (c config) validateWorker() error {
+	if c.splitPID && c.mode != "uds" {
+		return errors.New("split PID worker requires AF_UNIX")
+	}
 	if c.mode != "pure" && c.mode != "uds" {
 		return errors.New("worker mode must be pure or uds")
 	}
@@ -45,16 +48,17 @@ type workerCommand struct {
 }
 
 type workerBinding struct {
-	Mode        string `json:"mode"`
-	Transport   string `json:"transport"`
-	Case        string `json:"case"`
-	ManifestSHA string `json:"fixtureManifestSha256"`
-	GoldenSHA   string `json:"goldenReportSha256"`
-	RequestSHA  string `json:"requestSha256"`
-	UpstreamSHA string `json:"upstreamSha256"`
-	ChunksSHA   string `json:"chunksSha256"`
-	WireSHA     string `json:"goldenWireSha256"`
-	CoalesceUs  int64  `json:"coalesceUs"`
+	Mode        string          `json:"mode"`
+	Transport   string          `json:"transport"`
+	Case        string          `json:"case"`
+	ManifestSHA string          `json:"fixtureManifestSha256"`
+	GoldenSHA   string          `json:"goldenReportSha256"`
+	RequestSHA  string          `json:"requestSha256"`
+	UpstreamSHA string          `json:"upstreamSha256"`
+	ChunksSHA   string          `json:"chunksSha256"`
+	WireSHA     string          `json:"goldenWireSha256"`
+	CoalesceUs  int64           `json:"coalesceUs"`
+	Processes   *splitProcesses `json:"processes,omitempty"`
 }
 
 type workerReply struct {
@@ -158,6 +162,15 @@ func runWorker(ctx context.Context, c config, r io.Reader, w io.Writer) error {
 		GoldenSHA: c.verified.goldenSHA, RequestSHA: fixture.Request.SHA, UpstreamSHA: fixture.Upstream.SHA,
 		ChunksSHA: fixture.Chunks.SHA, WireSHA: fixture.golden.Wire.SHA, CoalesceUs: fixture.opts.Coalesce.Microseconds(),
 	}
+	var split *splitSession
+	if c.splitPID {
+		split, err = startSplit(ctx, fixture)
+		if err != nil {
+			return err
+		}
+		defer split.close()
+		binding.Processes = &split.pids
+	}
 	phase := "ready"
 	completed, expected := 0, 0
 	send := func(seq uint64, op string, b *workerBinding, report *replayReport) error {
@@ -203,7 +216,12 @@ func runWorker(ctx context.Context, c config, r io.Reader, w io.Writer) error {
 			request := c
 			request.verified.requestID = "seq-" + strconv.FormatUint(next, 10)
 			replayCtx, cancel := context.WithTimeout(ctx, workerTimeout)
-			result, err := executeVerified(replayCtx, request, fixture)
+			var result replayReport
+			if split == nil {
+				result, err = executeVerified(replayCtx, request, fixture)
+			} else {
+				result, err = split.replay(replayCtx, request, fixture)
+			}
 			err = errors.Join(err, replayCtx.Err())
 			cancel()
 			if err != nil {
@@ -220,6 +238,11 @@ func runWorker(ctx context.Context, c config, r io.Reader, w io.Writer) error {
 		case "shutdown":
 			if phase != "measure-drained" {
 				return badPhase()
+			}
+			if split != nil {
+				if err := split.shutdown(); err != nil {
+					return err
+				}
 			}
 			phase = "closed"
 		}

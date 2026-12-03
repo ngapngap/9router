@@ -22,7 +22,7 @@ type config struct {
 	mode, input, output, stats, request string
 	opts                                pipe.Options
 	verified                            verifiedConfig
-	worker                              bool
+	worker, splitPID                    bool
 }
 
 func parseArgs(args []string, diagnostics io.Writer) (config, error) {
@@ -38,6 +38,7 @@ func parseArgs(args []string, diagnostics io.Writer) (config, error) {
 	fs.StringVar(&c.request, "request", "", "local JSON file for approximate request size and custom tool names only")
 	c.verified.flags(fs)
 	fs.BoolVar(&c.worker, "worker", false, "run the bounded synthetic replay stdio worker")
+	fs.BoolVar(&c.splitPID, "split-pid", false, "run AF_UNIX worker pipeline in a separate fixed-self process")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
@@ -51,6 +52,9 @@ func parseArgs(args []string, diagnostics io.Writer) (config, error) {
 	}
 	if c.opts.Coalesce < 0 || c.opts.Coalesce > pipe.MaxCoalesce {
 		return c, fmt.Errorf("-coalesce must be between 0 and %s", pipe.MaxCoalesce)
+	}
+	if c.splitPID && (!c.worker || c.mode != "uds") {
+		return c, errors.New("-split-pid requires -worker -mode uds")
 	}
 	if c.worker || c.verified.requested() {
 		if c.verified.jobSHA != "" && c.opts.Coalesce%time.Microsecond != 0 {
@@ -224,6 +228,14 @@ func run(ctx context.Context, c config, stdout *os.File) (err error) {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == splitChildArg {
+		err := runSplitChild()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "pipereplay: split serving process:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	c, err := parseArgs(os.Args[1:], os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return

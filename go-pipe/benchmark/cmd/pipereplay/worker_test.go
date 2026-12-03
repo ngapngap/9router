@@ -49,13 +49,30 @@ func TestWorkerCLIHelper(t *testing.T) {
 	os.Exit(2)
 }
 
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == splitChildArg {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
 func TestPersistentWorkerCLI(t *testing.T) {
-	for _, mode := range []string{"pure", "uds"} {
+	for _, mode := range []string{"pure", "uds", "split-uds"} {
 		t.Run(mode, func(t *testing.T) {
-			c := workerFixture(t, mode)
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			split := mode == "split-uds"
+			transport := mode
+			if split {
+				transport = "uds"
+			}
+			c := workerFixture(t, transport)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestWorkerCLIHelper$", "--"}, workerFlags(c)...)...)
+			flags := workerFlags(c)
+			if split {
+				flags = append(flags, "-split-pid")
+			}
+			cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestWorkerCLIHelper$", "--"}, flags...)...)
 			cmd.Env = append(os.Environ(), "PIPEREPLAY_TEST_HELPER=1")
 			var diagnostics bytes.Buffer
 			cmd.Stderr = &diagnostics
@@ -77,10 +94,14 @@ func TestPersistentWorkerCLI(t *testing.T) {
 					_ = cmd.Wait()
 				}
 			}()
-			read := func() workerReply {
+			read := func(op string) workerReply {
 				b, err := readWorkerFrame(out, maxReplyFrame)
 				if err != nil {
-					t.Fatal(err)
+					_ = in.Close()
+					_, _ = io.Copy(io.Discard, out)
+					exit := cmd.Wait()
+					waited = true
+					t.Fatalf("read protocol reply for %s: %v (exit: %v; stderr: %s)", op, err, exit, diagnostics.String())
 				}
 				var reply workerReply
 				if err := json.Unmarshal(b, &reply); err != nil {
@@ -91,9 +112,18 @@ func TestPersistentWorkerCLI(t *testing.T) {
 				}
 				return reply
 			}
-			ready := read()
-			if ready.Seq != 0 || ready.Op != "ready" || ready.Phase != "ready" || ready.Binding == nil || ready.Binding.Case != c.verified.caseID || ready.Binding.Mode != mode || ready.Binding.ManifestSHA != c.verified.manifestSHA || ready.Binding.GoldenSHA != c.verified.goldenSHA || ready.Report != nil {
+			ready := read("ready")
+			if ready.Seq != 0 || ready.Op != "ready" || ready.Phase != "ready" || ready.Binding == nil || ready.Binding.Case != c.verified.caseID || ready.Binding.Mode != transport || ready.Binding.ManifestSHA != c.verified.manifestSHA || ready.Binding.GoldenSHA != c.verified.goldenSHA || ready.Report != nil {
 				t.Fatalf("incorrect ready reply: %+v", ready)
+			}
+			var splitSequence int
+			if split {
+				p := ready.Binding.Processes
+				if p == nil || p.ClientPID != cmd.Process.Pid || p.ServingPID <= 0 || p.ServingPID == p.ClientPID || p.ServingPID == os.Getpid() {
+					t.Fatalf("PIDs not split: %+v", p)
+				}
+			} else if ready.Binding.Processes != nil {
+				t.Fatal("ordinary worker reported a split process")
 			}
 			// Startup verified and read all artifacts. Their files are not opened
 			// again during warmup/measurement or between requests.
@@ -109,14 +139,22 @@ func TestPersistentWorkerCLI(t *testing.T) {
 				if err := writeWorkerFrame(in, workerCommand{Seq: next, Op: op, Count: count}, maxCommandFrame); err != nil {
 					t.Fatal(err)
 				}
-				reply := read()
+				reply := read(op)
 				if reply.Seq != next || reply.Op != op || reply.Phase != phase || reply.Expected != expected || reply.Completed != completed || reply.Binding != nil {
 					t.Fatalf("unexpected worker reply: %+v", reply)
 				}
 				if op == "replay" {
 					r := reply.Report
-					if r == nil || r.Sample.ID != fmt.Sprintf("seq-%d", next) || !r.Sample.Success || !r.Sample.SemanticMatch || r.Sample.OutputTokens == nil || *r.Sample.OutputTokens != 3 || r.Sample.TTFTUs == nil || r.Sample.UpstreamChunks != 4 || r.PipelineReads.Bytes != len(frame+finish+usage+done) || r.UpstreamSHA != r.PipelineReads.SHA || (mode == "uds") != (r.SocketIngressWrites != nil) || r.JobSHA != "" {
+					if r == nil || r.Sample.ID != fmt.Sprintf("seq-%d", next) || !r.Sample.Success || !r.Sample.SemanticMatch || r.Sample.OutputTokens == nil || *r.Sample.OutputTokens != 3 || r.Sample.TTFTUs == nil || r.Sample.UpstreamChunks != 4 || r.PipelineReads.Bytes != len(frame+finish+usage+done) || r.UpstreamSHA != r.PipelineReads.SHA || (transport == "uds") != (r.SocketIngressWrites != nil) || r.JobSHA != "" {
 						t.Fatalf("missing or invalid actual replay evidence: %+v", r)
+					}
+					if split {
+						splitSequence++
+						if r.Split == nil || r.Split.Processes != *ready.Binding.Processes || r.Split.Sequence != splitSequence || r.Split.SSEWrites.SHA != r.ActualWireSHA || r.Split.SSEWrites.Bytes != r.ActualWireBytes || len(r.SocketClientReads) == 0 {
+							t.Fatalf("split observations disagree: %+v", r)
+						}
+					} else if r.Split != nil {
+						t.Fatal("ordinary worker returned split evidence")
 					}
 				} else if reply.Report != nil {
 					t.Fatal("invented report before/after replay")

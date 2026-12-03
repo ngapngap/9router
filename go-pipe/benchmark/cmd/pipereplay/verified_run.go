@@ -272,27 +272,28 @@ type replaySample struct {
 }
 
 type replayReport struct {
-	JobSHA              string       `json:"jobSha256,omitempty"`
-	WorkerSHA           string       `json:"workerExecutableSha256,omitempty"`
-	SchemaVersion       int          `json:"schemaVersion"`
-	Kind                string       `json:"kind"`
-	Case                string       `json:"case"`
-	Mode                string       `json:"mode"`
-	Transport           string       `json:"transport"`
-	ManifestSHA         string       `json:"fixtureManifestSha256"`
-	GoldenSHA           string       `json:"goldenReportSha256"`
-	RequestSHA          string       `json:"requestSha256"`
-	UpstreamSHA         string       `json:"upstreamSha256"`
-	ChunksSHA           string       `json:"chunksSha256"`
-	GoldenWireSHA       string       `json:"goldenWireSha256"`
-	ActualWireSHA       string       `json:"actualSseSha256"`
-	ActualWireBytes     int          `json:"actualSseBytes"`
-	CoalesceUs          int64        `json:"coalesceUs"`
-	PipelineReads       transfer     `json:"pipelineReads"`
-	SocketIngressWrites *transfer    `json:"socketIngressWrites,omitempty"`
-	SocketClientReads   []int        `json:"socketClientReadSizes,omitempty"`
-	Sample              replaySample `json:"sample"`
-	Stats               pipe.Stats   `json:"stats"`
+	JobSHA              string         `json:"jobSha256,omitempty"`
+	WorkerSHA           string         `json:"workerExecutableSha256,omitempty"`
+	SchemaVersion       int            `json:"schemaVersion"`
+	Kind                string         `json:"kind"`
+	Case                string         `json:"case"`
+	Mode                string         `json:"mode"`
+	Transport           string         `json:"transport"`
+	ManifestSHA         string         `json:"fixtureManifestSha256"`
+	GoldenSHA           string         `json:"goldenReportSha256"`
+	RequestSHA          string         `json:"requestSha256"`
+	UpstreamSHA         string         `json:"upstreamSha256"`
+	ChunksSHA           string         `json:"chunksSha256"`
+	GoldenWireSHA       string         `json:"goldenWireSha256"`
+	ActualWireSHA       string         `json:"actualSseSha256"`
+	ActualWireBytes     int            `json:"actualSseBytes"`
+	CoalesceUs          int64          `json:"coalesceUs"`
+	PipelineReads       transfer       `json:"pipelineReads"`
+	SocketIngressWrites *transfer      `json:"socketIngressWrites,omitempty"`
+	SocketClientReads   []int          `json:"socketClientReadSizes,omitempty"`
+	Sample              replaySample   `json:"sample"`
+	Stats               pipe.Stats     `json:"stats"`
+	Split               *splitEvidence `json:"split,omitempty"`
 }
 
 func compareReplay(f verifiedFixture, stats pipe.Stats, out *replayOutput) (int, *int64, error) {
