@@ -54,7 +54,12 @@ function getLocalDateKey(timestamp) {
 }
 
 function addToCounter(target, key, values) {
-  if (!target[key]) target[key] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0 };
+  if (!Object.hasOwn(target, key)) {
+    Object.defineProperty(target, key, {
+      value: { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0 },
+      enumerable: true, writable: true, configurable: true,
+    });
+  }
   target[key].requests += values.requests || 1;
   target[key].promptTokens += values.promptTokens || 0;
   target[key].completionTokens += values.completionTokens || 0;
@@ -134,7 +139,7 @@ async function ensureRingInitialized() {
   } catch {}
 }
 
-async function calculateCost(provider, model, tokens) {
+async function calculateCost(provider, model, tokens, strict = false) {
   if (!tokens || !provider || !model) return 0;
   try {
     const { getPricingForModel } = await import("./pricingRepo.js");
@@ -145,8 +150,11 @@ async function calculateCost(provider, model, tokens) {
     // copies drifting apart — see open-sse/providers/pricing.js for the
     // cache-inclusive prompt_tokens convention this assumes).
     const { calculateCostFromTokens } = await import("open-sse/providers/pricing.js");
-    return calculateCostFromTokens(tokens, pricing);
+    const cost = calculateCostFromTokens(tokens, pricing);
+    if (strict && !Number.isFinite(cost)) throw new Error("invalid_usage_cost");
+    return cost;
   } catch (e) {
+    if (strict) throw e;
     console.error("Error calculating cost:", e);
     return 0;
   }
@@ -253,8 +261,10 @@ function insertUsageHistory(db, entry) {
     [
       entry.timestamp, entry.provider || null, entry.model || null,
       entry.connectionId || null, entry.apiKey || null, entry.endpoint || null,
-      promptTokens, completionTokens, entry.cost || 0, entry.status || "ok",
-      stringifyJson(tokens), stringifyJson({}), attemptId,
+      entry.eventId ? tokens.prompt_tokens : promptTokens,
+      entry.eventId ? tokens.completion_tokens : completionTokens,
+      entry.cost || 0, entry.status || "ok",
+      stringifyJson(tokens), stringifyJson(entry.eventId ? entry.meta : {}), attemptId,
     ]
   );
 
@@ -266,18 +276,131 @@ function insertUsageHistory(db, entry) {
   return false;
 }
 
+function writeUsageDay(db, dateKey, entries) {
+  const row = db.get(`SELECT data FROM usageDaily WHERE dateKey = ?`, [dateKey]);
+  const day = row ? parseJson(row.data, {}) : {};
+  for (const entry of entries) aggregateEntryToDay(day, entry);
+  db.run(`INSERT INTO usageDaily(dateKey, data) VALUES(?, ?) ON CONFLICT(dateKey) DO UPDATE SET data = excluded.data`, [dateKey, stringifyJson(day)]);
+}
+
+function incrementUsageLifetime(db, count) {
+  db.run(`INSERT INTO _meta(key, value) VALUES('totalRequestsLifetime', ?) ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + excluded.value`, [String(count)]);
+}
+
 function commitUsageDate(db, dateKey, entries) {
   return db.transaction(() => {
     const inserted = entries.filter((entry) => insertUsageHistory(db, entry));
-    if (!inserted.length) return inserted;
-
-    const row = db.get(`SELECT data FROM usageDaily WHERE dateKey = ?`, [dateKey]);
-    const day = row ? parseJson(row.data, {}) : {};
-    for (const entry of inserted) aggregateEntryToDay(day, entry);
-    db.run(`INSERT INTO usageDaily(dateKey, data) VALUES(?, ?) ON CONFLICT(dateKey) DO UPDATE SET data = excluded.data`, [dateKey, stringifyJson(day)]);
-    db.run(`INSERT INTO _meta(key, value) VALUES('totalRequestsLifetime', ?) ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + excluded.value`, [String(inserted.length)]);
+    if (inserted.length) {
+      writeUsageDay(db, dateKey, inserted);
+      incrementUsageLifetime(db, inserted.length);
+    }
     return inserted;
   });
+}
+
+// Go will not replay beyond seven days; its clock and IPC deadline have margin
+// inside the route's eight-day admission window. Keep committed IDs longer.
+const PIPE_EVENT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const PIPE_PRUNE_LIMIT = 512;
+
+function usageApiKeyRef(id) {
+  return `id:${id}`;
+}
+
+function pipeUsageEntry(event) {
+  const { usageMeta: meta, tokens } = event;
+  return {
+    eventId: event.eventId, requestId: event.requestId, attemptId: event.attemptId,
+    timestamp: new Date(meta.startedAtMs).toISOString(),
+    provider: meta.provider, model: meta.model, connectionId: meta.connectionId,
+    apiKey: meta.apiKeyId === null ? null : usageApiKeyRef(meta.apiKeyId),
+    endpoint: meta.endpoint,
+    status: event.outcome === "completed" ? "ok" : event.outcome === "cancelled" ? "cancelled" : "error",
+    tokens: {
+      prompt_tokens: tokens.input, completion_tokens: tokens.output,
+      cached_tokens: tokens.cachedInput, cache_creation_input_tokens: tokens.cacheCreation,
+      reasoning_tokens: tokens.reasoningOutput,
+    },
+    meta: { usageSource: event.usageSource, truncated: event.truncated },
+  };
+}
+
+function writePipeRequestDetail(db, entry, config) {
+  const { requestId: id, timestamp, provider, model, connectionId, status, tokens, meta } = entry;
+  const record = { id, timestamp, provider, model, connectionId, status, tokens, ...meta };
+  if (config.enabled) {
+    db.run(`INSERT INTO requestDetails(id, timestamp, provider, model, connectionId, status, data) VALUES(?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, provider = excluded.provider, model = excluded.model,
+              connectionId = excluded.connectionId, status = excluded.status, data = excluded.data`,
+      [id, timestamp, provider, model, connectionId, status, stringifyJson(record)]);
+  } else {
+    // Respect capture being disabled; finish an existing row without previews.
+    db.run(`UPDATE requestDetails SET timestamp=?, provider=?, model=?, connectionId=?, status=?, data=? WHERE id=?`,
+      [timestamp, provider, model, connectionId, status, stringifyJson(record), id]);
+  }
+}
+
+// Invoked only by the validated private usage route. Unlike saveRequestUsage,
+// this method rejects on a failed transaction; the peer must retain its batch.
+export async function persistPipeUsageBatch(events) {
+  const entries = events.map(pipeUsageEntry);
+  const db = await getAdapter();
+  const { getObservabilityConfig } = await import("./requestDetailsRepo.js");
+  const config = await getObservabilityConfig();
+  await Promise.all(entries.map(async (entry) => {
+    if (entry.meta.usageSource === "missing" || db.get("SELECT 1 FROM processedUsageEvents WHERE eventId = ?", [entry.eventId])) {
+      entry.cost = 0;
+    } else {
+      entry.cost = await calculateCost(entry.provider, entry.model, entry.tokens, true);
+    }
+  }));
+
+  const now = Date.now();
+  const processedAt = new Date(now).toISOString();
+  const cutoff = new Date(now - PIPE_EVENT_TTL_MS).toISOString();
+  // The normal adapter keeps WAL synchronous=NORMAL. Use FULL for this short
+  // synchronous block: after ACK Go may remove its only replay copy. Restore the
+  // existing setting before returning so the ordinary Node writer is unchanged.
+  const previousSync = db.get("PRAGMA synchronous").synchronous;
+  if (![0, 1, 2, 3].includes(previousSync)) throw new Error("invalid_sqlite_synchronous");
+  let inserted;
+  try {
+    db.exec("PRAGMA synchronous = FULL");
+    inserted = db.transaction(() => {
+      const writes = [];
+      const byDate = new Map();
+      for (const entry of entries) {
+        const marker = db.run(`INSERT INTO processedUsageEvents(eventId, processedAt) VALUES(?, ?)
+                               ON CONFLICT(eventId) DO NOTHING`, [entry.eventId, processedAt]);
+        if (!marker.changes || !insertUsageHistory(db, entry)) continue;
+        writePipeRequestDetail(db, entry, config);
+        const day = getLocalDateKey(entry.timestamp);
+        if (!byDate.has(day)) byDate.set(day, []);
+        byDate.get(day).push(entry);
+        writes.push(entry);
+      }
+      for (const [day, batch] of byDate) writeUsageDay(db, day, batch);
+      if (writes.length) {
+        incrementUsageLifetime(db, writes.length);
+        if (config.enabled) {
+          const count = db.get(`SELECT COUNT(*) AS c FROM requestDetails`).c;
+          const max = Number(config.maxRecords);
+          if (Number.isSafeInteger(max) && max > 0 && count > max) {
+            db.run(`DELETE FROM requestDetails WHERE id IN (SELECT id FROM requestDetails ORDER BY timestamp, id LIMIT ?)`, [count - max]);
+          }
+        }
+      }
+      db.run(`DELETE FROM processedUsageEvents WHERE eventId IN
+             (SELECT eventId FROM processedUsageEvents WHERE processedAt < ? ORDER BY processedAt LIMIT ?)`, [cutoff, PIPE_PRUNE_LIMIT]);
+      return writes;
+    });
+  } finally {
+    db.exec(`PRAGMA synchronous = ${previousSync}`);
+  }
+  for (const entry of entries) trackPendingRequest(entry.attemptId, entry.model, entry.provider, entry.connectionId, false);
+  for (const entry of inserted) pushToRing(entry);
+  if (inserted.length) scheduleStatsEvent("update", 250);
+  return [...new Set(entries.map(({ eventId }) => eventId))];
 }
 
 function scheduleUsageFlush() {
@@ -409,9 +532,11 @@ export async function getUsageStats(period = "all") {
 
   let allApiKeys = [];
   try { allApiKeys = await getApiKeys(); } catch {}
-  const apiKeyMap = {};
+  const apiKeyMap = Object.create(null);
   for (const k of allApiKeys) {
-    if (k.key) apiKeyMap[k.key.trim()] = { name: k.name, id: k.id, createdAt: k.createdAt };
+    const info = { name: k.name, id: k.id, createdAt: k.createdAt };
+    if (k.key) apiKeyMap[k.key.trim()] = info;
+    if (k.id) apiKeyMap[usageApiKeyRef(k.id)] = info;
   }
 
   // recentRequests from live history (last 100 entries enough for 20 deduped)

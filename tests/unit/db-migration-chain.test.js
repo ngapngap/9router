@@ -97,6 +97,34 @@ describe("Schema migrations", () => {
     for (const row of history) expect(row).not.toHaveProperty("attemptId");
   });
 
+  it("adds the v4 usage event ledger to a v3 DB without rewriting accounting", async () => {
+    const { TABLES, buildCreateTableSql } = await import("@/lib/db/schema.js");
+    fs.mkdirSync(path.join(tempDir, "db"));
+    const v3 = new DatabaseSync(path.join(tempDir, "db", "data.sqlite"));
+    try {
+      for (const name of ["_meta", "usageHistory", "usageDaily"]) {
+        v3.exec(buildCreateTableSql(name, TABLES[name]));
+        for (const index of TABLES[name].indexes || []) v3.exec(index);
+      }
+      v3.exec(`INSERT INTO _meta VALUES ('schemaVersion', '1'), ('backupSchemaVersion', '3'), ('totalRequestsLifetime', '1')`);
+      v3.exec(`INSERT INTO usageHistory(timestamp, attemptId, promptTokens, completionTokens) VALUES ('2026-12-02T12:00:00Z', 'v3-attempt', 11, 3)`);
+      v3.exec(`INSERT INTO usageDaily VALUES ('2026-12-02', '{"requests":1,"promptTokens":11,"completionTokens":3}')`);
+    } finally {
+      v3.close();
+    }
+    const { getAdapter } = await import("@/lib/db/driver.js");
+    const db = await getAdapter();
+    expect(db.all("SELECT key, value FROM _meta WHERE key IN ('schemaVersion','backupSchemaVersion','totalRequestsLifetime') ORDER BY key")).toEqual([
+      { key: "backupSchemaVersion", value: "4" }, { key: "schemaVersion", value: "4" }, { key: "totalRequestsLifetime", value: "1" },
+    ]);
+    expect(db.all("SELECT attemptId, promptTokens, completionTokens FROM usageHistory")).toEqual([
+      { attemptId: "v3-attempt", promptTokens: 11, completionTokens: 3 },
+    ]);
+    expect(JSON.parse(db.get("SELECT data FROM usageDaily").data)).toEqual({ requests: 1, promptTokens: 11, completionTokens: 3 });
+    expect(db.get("SELECT COUNT(*) c FROM processedUsageEvents").c).toBe(0);
+    expect(db.get("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_pue_ts'").name).toBe("idx_pue_ts");
+  });
+
   it("fresh DB + legacy db.json → imports data automatically", async () => {
     // Simulate user upgrading: place legacy JSON in DATA_DIR before first boot
     const legacy = {
