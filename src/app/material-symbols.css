@@ -1,0 +1,26 @@
+/* Material Symbols Outlined, subset to the icons this dashboard renders.
+ *
+ * The npm package ships the full variable font: 3.87 MB, because gvar carries
+ * deltas for 6587 glyphs across 4 axes. We only ever use wght 400 / GRAD 0 /
+ * opsz 24, so the two files below are static instances pinned to those values,
+ * one per fill state, subset to the ~200 icon names found in src/.
+ *
+ * Regenerate after adding an icon: .tmp-font/build_subset.py (scan_icons.py
+ * rebuilds used.json from src/). A missing icon renders its ligature name as
+ * plain text, so the failure is visible, not silent.
+ */
+@font-face {
+  font-family: 'Material Symbols Outlined';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('./fonts/material-symbols-subset.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Material Symbols Outlined Fill';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('./fonts/material-symbols-subset-fill.woff2') format('woff2');
+}

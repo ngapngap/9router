@@ -347,7 +347,8 @@ input, textarea {
   font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
 }
 .material-symbols-outlined.fill-1 {
-  font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+  /* static subset: FILL is baked into the file, so switch family instead of axis */
+  font-family: 'Material Symbols Outlined Fill', sans-serif;
 }
 
 /* Disable text selection on buttons */
