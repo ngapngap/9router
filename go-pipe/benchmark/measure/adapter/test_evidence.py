@@ -132,6 +132,23 @@ class ObserverValidation(unittest.TestCase):
     def test_accepts_only_matching_independent_witnesses(self):
         self.collector._traces(self.witnesses(), {"id": "case"})
 
+    def test_distinct_request_ids_can_share_durable_transaction(self):
+        witnesses = self.witnesses()
+        for desc in witnesses.values():
+            raw = (self.collector.run_dir / desc["file"]).read_bytes()
+            witness = evidence._json(raw)
+            witness["requests"].append(dict(witness["requests"][0], id="second"))
+            desc.update(self.descriptor(desc["file"], witness))
+        self.collector._traces(witnesses, {"id": "case", "second": "case"})
+
+    def test_source_evidence_size_is_bounded_before_read(self):
+        desc = self.descriptor("oversized.json", {"data": "a" * 32})
+        with (
+            patch.object(evidence, "_MAX_OBSERVATION_BYTES", 16),
+            self.assertRaisesRegex(evidence.EvidenceError, "source evidence size"),
+        ):
+            self.collector._input(desc)
+
     def test_rejects_wrong_peer_request_and_no_write_with_usage(self):
         for fields in (
             {"go_pid": 123},

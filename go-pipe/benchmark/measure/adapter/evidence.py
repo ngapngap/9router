@@ -33,6 +33,7 @@ _WITNESS = {
     "durableAccounting": "database",
     "ipcTrace": "worker-af-unix",
 }
+_MAX_OBSERVATION_BYTES = 64 * 1024 * 1024
 _PHASES = ("request", "response", "ipc", "other")
 _CONTROLS = {
     "cpuMax": "cpu.max",
@@ -589,7 +590,11 @@ class Collector:
                 and identity not in self._claimed,
                 "multiple evidence owners cannot reuse the same input file",
             )
-            raw = handle.read()
+            _require(
+                0 < status.st_size <= _MAX_OBSERVATION_BYTES,
+                "unsupported source evidence size",
+            )
+            raw = handle.read(status.st_size + 1)
             current = path.stat()
             _require(
                 (current.st_dev, current.st_ino) == identity
@@ -626,7 +631,6 @@ class Collector:
                 "unexpected IPC evidence for non-IPC variant",
             )
         policy = {}
-        transactions = set()
         for key, source in _WITNESS.items():
             if key == "ipcTrace" and self.job["variant"] != "go-uds":
                 continue
@@ -660,14 +664,12 @@ class Collector:
                     )
                     if key == "durableAccounting":
                         if row["outcome"] == "committed":
-                            transaction = _label(row["transactionId"])
+                            # SQLite may commit multiple correlated requests in one transaction.
+                            _label(row["transactionId"])
                             _require(
-                                transaction not in transactions
-                                and isinstance(row["rawUsage"], dict)
-                                and row["rawUsage"],
+                                isinstance(row["rawUsage"], dict) and row["rawUsage"],
                                 "invalid durable usage transaction",
                             )
-                            transactions.add(transaction)
                         else:
                             _require(
                                 row["outcome"] == "no-write"
