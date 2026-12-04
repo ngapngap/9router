@@ -200,7 +200,43 @@ describe("#38 duplicate docker-ci.yml removed", () => {
         pushBranchDockerBuildWorkflows.push(file);
       }
     }
-    expect(pushBranchDockerBuildWorkflows).toEqual(["docker-master.yml"]);
+    expect(pushBranchDockerBuildWorkflows).toEqual(["docker-go-canary.yml", "docker-master.yml"]);
+  });
+});
+
+describe("GD2 docker-go-canary.yml opt-in ARM64 canary policy", () => {
+  it("triggers only on test/gd2-* branches plus workflow_dispatch and runs on ubuntu-24.04-arm", () => {
+    const canaryPath = path.join(workflowsDir, "docker-go-canary.yml");
+    expect(existsSync(canaryPath)).toBe(true);
+    const active = stripComments(readWorkflow("docker-go-canary.yml"));
+    const branchesBlock = active.match(/on:\r?\n\s+push:\r?\n\s+branches:\r?\n((?:\s+-\s+\S+\r?\n)+)/)?.[1] ?? "";
+    const branches = branchesBlock
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^\s*-\s*"?|"?$/g, "").trim())
+      .filter(Boolean);
+
+    expect(branches).toEqual(["test/gd2-*"]);
+    expect(branches).not.toContain("master");
+    expect(branches).not.toContain("slim");
+    expect(active).toMatch(/^on:[\s\S]*?^\s+workflow_dispatch:/m);
+    expect(active).toMatch(/^\s+runs-on:\s*ubuntu-24\.04-arm\s*$/m);
+    expect(active).toMatch(/^\s+file:\s*Dockerfile\.go-canary\s*$/m);
+    expect(active).toMatch(/^\s+target:\s*go-canary\s*$/m);
+    expect(active).toMatch(/^\s+platforms:\s*linux\/arm64\s*$/m);
+  });
+
+  it("never references :latest in non-echo lines, tags gd2-canary-sha-, and runs canary smoke checks", () => {
+    const active = stripComments(readWorkflow("docker-go-canary.yml"));
+    const nonEchoActive = active
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*echo\b/.test(line))
+      .join("\n");
+    expect(nonEchoActive).not.toContain(":latest");
+    expect(active).toContain("SHA_TAG: gd2-canary-sha-${{ github.sha }}");
+    expect(active).toContain("NINEROUTER_GO_CANARY=1");
+    expect(active).toContain("/api/health");
+    expect(active).toContain("/internal/health");
+    expect(active).toContain("docker stop --time 75");
   });
 });
 
