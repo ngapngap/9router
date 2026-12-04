@@ -68,7 +68,7 @@ func runStream(ctx context.Context, spec ipcv1.PipeSpec, body io.ReadCloser, sin
 	if body == nil {
 		return stats, errors.New("missing upstream stream body")
 	}
-	timed := &bodyReadTimeout{body: body, first: streamMilliseconds(spec.Timeouts.FirstBodyChunkMS), stall: streamMilliseconds(spec.Timeouts.StallMS)}
+	timed := &streamReadTimeout{body: body, first: streamMilliseconds(spec.Timeouts.FirstBodyChunkMS), stall: streamMilliseconds(spec.Timeouts.StallMS)}
 	defer timed.Close()
 	if err := validateStreamProfile(spec); err != nil {
 		return stats, err
@@ -132,7 +132,7 @@ func peekStream(ctx context.Context, policy ipcv1.PeekPolicy, body io.ReadCloser
 // The watchdog runs only while Read is blocked, so a slow client cannot be
 // blamed on the upstream. Peek and replay transfer read ownership serially.
 // Close must interrupt a pending Read (net/http response bodies do).
-type bodyReadTimeout struct {
+type streamReadTimeout struct {
 	body         io.ReadCloser
 	first, stall time.Duration
 	seen         bool // read goroutine only
@@ -141,7 +141,7 @@ type bodyReadTimeout struct {
 	closeErr     error
 }
 
-func (b *bodyReadTimeout) Read(p []byte) (int, error) {
+func (b *streamReadTimeout) Read(p []byte) (int, error) {
 	window, failure := b.stall, errUpstreamStall
 	if !b.seen {
 		window, failure = b.first, errFirstBodyTimeout
@@ -165,7 +165,7 @@ func (b *bodyReadTimeout) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (b *bodyReadTimeout) Close() error {
+func (b *streamReadTimeout) Close() error {
 	b.once.Do(func() { b.closeErr = b.body.Close() })
 	return b.closeErr
 }
