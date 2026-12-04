@@ -1,0 +1,7 @@
+{
+ "kind": "profile-policy",
+ "routing": "direct-only",
+ "retries": 0,
+ "queue": false,
+ "isolation": "single-account"
+}

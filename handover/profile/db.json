@@ -1,0 +1,7 @@
+{
+ "kind": "profile-db",
+ "engine": "better-sqlite3",
+ "wal": true,
+ "disposableDataDir": true,
+ "sharedCache": false
+}

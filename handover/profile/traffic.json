@@ -1,0 +1,16 @@
+{
+ "kind": "profile-traffic",
+ "lanes": {
+  "short": {
+   "mixCount": 60
+  },
+  "large": {
+   "mixCount": 12
+  },
+  "edges": {
+   "mixCount": 8
+  }
+ },
+ "concurrency": 4,
+ "notes": "derived from fixture corpus composition"
+}

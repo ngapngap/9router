@@ -1,0 +1,190 @@
+{
+ "profile": {
+  "nodeCoalesceUs": 3000,
+  "trafficSha256": "8b61122b2c6c34f643c8a87025f2098c8e953466c6e7b36d14759165fb8c4c4b",
+  "loggingSha256": "3b8f632f35276542996cffdd876b23d6f1347a924966e5379c0a7f65406c665f",
+  "dbSha256": "1ab4ed80a764ffe9478e8205651b49549b43ca35aa5278259d3c92c8796f7dd8",
+  "policySha256": "d1b1491ff64d0085bc49d215951e29ab2031dae2e1b0ac467cb1f7c5d02ab58a",
+  "hostSha256": "3b37266599f84e6046257613163510398dd5dafc925401f0ab7a78cec4ad2b02",
+  "cpuMax": "400000 100000",
+  "cpuset": "0-3",
+  "memoryMax": "8589934592",
+  "goCoalesceUs": 3000
+ },
+ "workload": {
+  "autoclaw-direct-200": {
+   "eligible": true,
+   "requests": 4,
+   "mixCount": 4
+  },
+  "autoclaw-direct-3000": {
+   "eligible": true,
+   "requests": 4,
+   "mixCount": 4
+  },
+  "chat-to-responses-200": {
+   "eligible": true,
+   "requests": 4,
+   "mixCount": 4
+  },
+  "chat-to-responses-3000": {
+   "eligible": true,
+   "requests": 4,
+   "mixCount": 4
+  },
+  "autoclaw-queue": {
+   "eligible": false,
+   "requests": 2,
+   "mixCount": 2
+  },
+  "chat-to-responses-tool-think-edge": {
+   "eligible": true,
+   "requests": 4,
+   "mixCount": 4
+  },
+  "chat-to-responses-truncated-edge": {
+   "eligible": true,
+   "requests": 4,
+   "mixCount": 4
+  },
+  "autoclaw-estimated-edge": {
+   "eligible": true,
+   "requests": 4,
+   "mixCount": 4
+  },
+  "autoclaw-duplicate-done-edge": {
+   "eligible": true,
+   "requests": 4,
+   "mixCount": 4
+  },
+  "autoclaw-tool-alias-edge": {
+   "eligible": true,
+   "requests": 4,
+   "mixCount": 4
+  },
+  "autoclaw-direct-redacted-3000": {
+   "eligible": true,
+   "requests": 4,
+   "mixCount": 6
+  }
+ },
+ "fixtures": {
+  "file": "fixtures/manifest.json",
+  "sha256": "679c0e68feeda0da749427959476143c1f0b6488255249704b6f5483547d079a",
+  "bytes": 10537
+ },
+ "measureFullMix": true,
+ "adapters": {
+  "slim": {
+   "ref": "git:b2cc45312c1f3b69338e63b8be0c906e18b05878",
+   "args": [
+    "--config",
+    "configs/slim.config.json"
+   ],
+   "executable": {
+    "file": "adapter/main.py",
+    "sha256": "451b501947a3fec8b17bdac150a14a264a6775b3f71f21c5a071d5feda5c20b3",
+    "bytes": 20188
+   }
+  },
+  "gdoa-coalesced": {
+   "ref": "git:b98c30342a636c4d1fed4acaf0cc9624ab431607",
+   "args": [
+    "--config",
+    "configs/gdoa-coalesced.config.json"
+   ],
+   "executable": {
+    "file": "adapter/main.py",
+    "sha256": "451b501947a3fec8b17bdac150a14a264a6775b3f71f21c5a071d5feda5c20b3",
+    "bytes": 20188
+   }
+  },
+  "go-uds": {
+   "ref": "git:976dba4e9c35fbd34ae35683cf65368d8fdc8d6b",
+   "args": [
+    "--config",
+    "configs/go-uds.config.json"
+   ],
+   "executable": {
+    "file": "adapter/main.py",
+    "sha256": "451b501947a3fec8b17bdac150a14a264a6775b3f71f21c5a071d5feda5c20b3",
+    "bytes": 20188
+   }
+  },
+  "go-pure-replay": {
+   "ref": "git:976dba4e9c35fbd34ae35683cf65368d8fdc8d6b",
+   "args": [
+    "--config",
+    "configs/go-pure-replay.config.json"
+   ],
+   "executable": {
+    "file": "replay/main.py",
+    "sha256": "49420b0f4036329dd7c07ca694ab1e29dec09cfcbd10fb74673a14127f6c51b1",
+    "bytes": 14328
+   }
+  },
+  "go-uds-replay": {
+   "ref": "git:976dba4e9c35fbd34ae35683cf65368d8fdc8d6b",
+   "args": [
+    "--config",
+    "configs/go-uds-replay.config.json"
+   ],
+   "executable": {
+    "file": "replay/main.py",
+    "sha256": "49420b0f4036329dd7c07ca694ab1e29dec09cfcbd10fb74673a14127f6c51b1",
+    "bytes": 14328
+   }
+  }
+ },
+ "adapterRuntimeConfigs": {
+  "slim": {
+   "file": "configs/slim.config.json",
+   "sha256": "2e4d8b36c1e90175499ddffa6e4db97299b53dafe6ee30846e17aa1adb72523f",
+   "bytes": 1456
+  },
+  "gdoa-coalesced": {
+   "file": "configs/gdoa-coalesced.config.json",
+   "sha256": "6a9cb8649f9b19f188328ebda1023004034d445ed660dc7a58e8d45e36a2365b",
+   "bytes": 1476
+  },
+  "go-uds": {
+   "file": "configs/go-uds.config.json",
+   "sha256": "57630ec65b5b375912567c1eac712f249b74eae3815b8d062665cd7013d8d23e",
+   "bytes": 1819
+  },
+  "go-pure-replay": {
+   "file": "configs/go-pure-replay.config.json",
+   "sha256": "90daf8605f560a5f5615aa430ff2ddee6a1f741e1e7745c0eab0053ce3243f2e",
+   "bytes": 1518
+  },
+  "go-uds-replay": {
+   "file": "configs/go-uds-replay.config.json",
+   "sha256": "067d83bf87f4f9676ad5fb91cae56dd30047a8148494ca60e2923e9cf3e606c3",
+   "bytes": 1516
+  }
+ },
+ "localApprovalFile": "approval.json",
+ "review": {
+  "authenticCase": "autoclaw-direct-redacted-3000",
+  "parity": {
+   "file": "receipts/parity-receipt.json",
+   "sha256": "008a99c3b48aaecc668fc03cfc8576b0b1e560da3a96095ade08a202c6566405",
+   "bytes": 2259
+  },
+  "coalescedBaseline": {
+   "file": "receipts/coalesced-baseline-receipt.json",
+   "sha256": "d241ebb9facf90392773818c4c6f58db9f36b8c02b5b9db39c3e5206253c1cea",
+   "bytes": 381
+  },
+  "mix": {
+   "file": "receipts/mix-receipt.json",
+   "sha256": "7800708214019deba0393190c69419d0f5cd462e9490b13b7ddf97cb899a66fc",
+   "bytes": 1382
+  },
+  "redaction": {
+   "file": "receipts/redaction-receipt.json",
+   "sha256": "421ab78fdcfd325c80855a219249515b53ff27d95bbd1a3d21a1916ffcdef3e0",
+   "bytes": 1782
+  }
+ }
+}

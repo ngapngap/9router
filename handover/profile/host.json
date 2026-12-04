@@ -1,0 +1,7 @@
+{
+ "kind": "profile-host",
+ "arch": "aarch64",
+ "kernel": "6.17.0-1016-oracle",
+ "cpus": 4,
+ "isolated": true
+}

@@ -1,0 +1,7 @@
+{
+ "kind": "profile-logging",
+ "level": "info",
+ "requestLogs": false,
+ "usageLogs": true,
+ "disposable": true
+}
