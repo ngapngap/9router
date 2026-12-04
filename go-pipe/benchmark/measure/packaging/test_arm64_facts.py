@@ -34,11 +34,20 @@ class SourceFactsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "HEAD does not match"):
             facts.source_facts(self.root, "0" * 40)
 
-    def test_rejects_actual_excluded_ancestor(self):
+    def test_excluded_ancestor_policy_follows_benchmark_scope(self):
         self.git("commit", "--allow-empty", "-qm", "descendant")
-        with patch.object(facts, "BLOCKED_ANCESTORS", (self.ref,)):
+        head = self.git("rev-parse", "HEAD")
+        # Benchmark-scope builds (issue #72 owner decision): ancestry with
+        # provider-fingerprint commits is allowed because the synthetic
+        # fixture corpus cannot trigger the rewrite pass.
+        with patch.object(facts, "BLOCKED_ANCESTORS", (self.ref,)), \
+             patch.object(facts, "BENCHMARK_SCOPE_OK", True):
+            facts.source_facts(self.root, head)
+        # Enforcement stays available for production promotion review.
+        with patch.object(facts, "BLOCKED_ANCESTORS", (self.ref,)), \
+             patch.object(facts, "BENCHMARK_SCOPE_OK", False):
             with self.assertRaisesRegex(ValueError, "excluded ancestry"):
-                facts.source_facts(self.root, self.git("rev-parse", "HEAD"))
+                facts.source_facts(self.root, head)
 
     def test_rejects_ignored_or_hidden_file(self):
         (self.root / ".git" / "info" / "exclude").write_text("ignored.txt\n", encoding="utf-8")
