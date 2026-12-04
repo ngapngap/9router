@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	pipe "nine-router/go-pipe/benchmark"
@@ -20,6 +21,8 @@ import (
 type config struct {
 	mode, input, output, stats, request string
 	opts                                pipe.Options
+	verified                            verifiedConfig
+	worker, splitPID                    bool
 }
 
 func parseArgs(args []string, diagnostics io.Writer) (config, error) {
@@ -33,6 +36,9 @@ func parseArgs(args []string, diagnostics io.Writer) (config, error) {
 	fs.DurationVar(&c.opts.Coalesce, "coalesce", 0, "coalescing interval (0 disables; e.g. 3ms)")
 	fs.StringVar(&c.stats, "stats", "", "write terminal stats separately as JSON")
 	fs.StringVar(&c.request, "request", "", "local JSON file for approximate request size and custom tool names only")
+	c.verified.flags(fs)
+	fs.BoolVar(&c.worker, "worker", false, "run the bounded synthetic replay stdio worker")
+	fs.BoolVar(&c.splitPID, "split-pid", false, "run AF_UNIX worker pipeline in a separate fixed-self process")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
@@ -41,16 +47,34 @@ func parseArgs(args []string, diagnostics io.Writer) (config, error) {
 	default:
 		return c, errors.New("-mode must be pure or uds")
 	}
+	if fs.NArg() != 0 {
+		return c, errors.New("positional arguments are not supported")
+	}
+	if c.opts.Coalesce < 0 || c.opts.Coalesce > pipe.MaxCoalesce {
+		return c, fmt.Errorf("-coalesce must be between 0 and %s", pipe.MaxCoalesce)
+	}
+	if c.splitPID && (!c.worker || c.mode != "uds") {
+		return c, errors.New("-split-pid requires -worker -mode uds")
+	}
+	if c.worker || c.verified.requested() {
+		if c.verified.jobSHA != "" && c.opts.Coalesce%time.Microsecond != 0 {
+			return c, errors.New("job-bound coalescing must use whole microseconds")
+		}
+		if c.input != "" || c.output != "" || c.stats != "" || c.request != "" || c.opts.Route != "" {
+			return c, errors.New("verified replay takes route and input from its manifest; raw file flags are unavailable")
+		}
+		if c.worker {
+			return c, c.validateWorker()
+		}
+		return c, c.verified.validate()
+	}
 	switch c.opts.Route {
 	case pipe.RouteAutoClaw, pipe.RouteResponses:
 	default:
 		return c, errors.New("-route must be autoclaw-direct or chat-responses")
 	}
-	if c.input == "" || fs.NArg() != 0 {
-		return c, errors.New("require -input and no positional arguments")
-	}
-	if c.opts.Coalesce < 0 || c.opts.Coalesce > pipe.MaxCoalesce {
-		return c, fmt.Errorf("-coalesce must be between 0 and %s", pipe.MaxCoalesce)
+	if c.input == "" {
+		return c, errors.New("require -input")
 	}
 	return c, nil
 }
@@ -124,6 +148,9 @@ func replay(ctx context.Context, mode string, src io.ReadCloser, dst io.Writer, 
 }
 
 func run(ctx context.Context, c config, stdout *os.File) (err error) {
+	if c.verified.requested() {
+		return runVerified(ctx, c)
+	}
 	src, err := os.Open(c.input)
 	if err != nil {
 		return fmt.Errorf("open SSE input: %w", err)
@@ -201,6 +228,14 @@ func run(ctx context.Context, c config, stdout *os.File) (err error) {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == splitChildArg {
+		err := runSplitChild()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "pipereplay: split serving process:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	c, err := parseArgs(os.Args[1:], os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return
@@ -210,7 +245,15 @@ func main() {
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err = run(ctx, c, os.Stdout)
+	if c.worker {
+		// Closing the dedicated stdio pipes unblocks a stalled controller on
+		// signal cancellation. The worker never uses these for diagnostics.
+		stopIO := context.AfterFunc(ctx, func() { _ = os.Stdin.Close(); _ = os.Stdout.Close() })
+		err = runWorker(ctx, c, os.Stdin, os.Stdout)
+		stopIO()
+	} else {
+		err = run(ctx, c, os.Stdout)
+	}
 	stop()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "pipereplay:", err)

@@ -56,6 +56,15 @@ func (s *socketInput) Close() error {
 // The caller hands over src; as with pipe.Run, Close must unblock a pending Read
 // if the source may block. dst is borrowed and is not closed by runUDS.
 func runUDS(ctx context.Context, src io.ReadCloser, dst io.Writer, opts pipe.Options) (pipe.Stats, error) {
+	return runUDSObserved(ctx, src, dst, opts, nil)
+}
+
+type udsHooks struct {
+	wrapClientWrites func(io.Writer) io.Writer
+	wrapServerInput  func(io.ReadCloser) io.ReadCloser
+}
+
+func runUDSObserved(ctx context.Context, src io.ReadCloser, dst io.Writer, opts pipe.Options, hooks *udsHooks) (pipe.Stats, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var closeSourceOnce sync.Once
@@ -109,7 +118,11 @@ func runUDS(ctx context.Context, src io.ReadCloser, dst io.Writer, opts pipe.Opt
 	producerDone := make(chan struct{})
 	go func() {
 		defer close(producerDone)
-		_, copyErr := io.Copy(client, src)
+		var ingressWriter io.Writer = client
+		if hooks != nil {
+			ingressWriter = hooks.wrapClientWrites(client)
+		}
+		_, copyErr := io.Copy(ingressWriter, src)
 		ingress <- copyErr
 		if err := client.CloseWrite(); err != nil {
 			_ = client.Close() // release the receiver if shutdown failed
@@ -122,7 +135,11 @@ func runUDS(ctx context.Context, src io.ReadCloser, dst io.Writer, opts pipe.Opt
 	}
 	workerDone := make(chan result, 1)
 	go func() {
-		stats, runErr := pipe.Run(ctx, &socketInput{conn: server, ingress: ingress, closed: make(chan struct{})}, server, opts)
+		var input io.ReadCloser = &socketInput{conn: server, ingress: ingress, closed: make(chan struct{})}
+		if hooks != nil {
+			input = hooks.wrapServerInput(input)
+		}
+		stats, runErr := pipe.Run(ctx, input, server, opts)
 		if err := server.CloseWrite(); err != nil && ctx.Err() == nil {
 			runErr = errors.Join(runErr, fmt.Errorf("finish UDS output: %w", err))
 			_ = server.Close()
