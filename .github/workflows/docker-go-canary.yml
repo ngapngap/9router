@@ -217,9 +217,9 @@ jobs:
             exit 1
           fi
 
-          docker exec "$container" node -e '
+          docker exec --user node "$container" node -e '
             const { DatabaseSync } = require("node:sqlite");
-            const db = new DatabaseSync("/app/data/data.sqlite", { readOnly: true });
+            const db = new DatabaseSync("/app/data/db/data.sqlite", { readOnly: true });
             const row = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name = ?").get("table", "processed_usage_events");
             if (!row) throw new Error("Missing processed_usage_events table");
           '
