@@ -1,3 +1,8 @@
+# v0.5.125 (2026-12-04)
+
+## Fixes
+- **AutoClaw**: flag the TraeCode identity slot — ByteDance's Trae CLI agent opens its system prompt with `You are an interactive agent in TraeCode…` and the name `TraeCode` is fingerprinted on its own (the same shape with XCode/Cursor passes, so the identity slot, not the "interactive agent" wording, is the trigger). 9/9 requests from one TraeCode session 406'd on every account after the v0.5.124 deploy. Reworded to `an interactive agent in a coding IDE` (live-verified: unrewritten 406, reworded 200)
+
 # v0.5.124 (2026-12-03)
 
 ## Fixes
