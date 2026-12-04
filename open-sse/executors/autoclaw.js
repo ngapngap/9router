@@ -181,6 +181,13 @@ const FLAGGED = [
   // own (verified live 2026-12-03 by bisect: this line alone → 406, every other
   // line of the same prompt → 200, the k3-relay line above → 200).
   [/You operate in Cursor\.?/gi, "You operate in a code editor."],
+  // TraeCode (ByteDance's Trae CLI agent) opener. Live 2026-12-04: the name
+  // "TraeCode" is fingerprinted on its own — "You are an interactive agent in
+  // TraeCode" -> 406 while "...in XCode" / "...in Cursor" -> 200, so the
+  // identity slot is the trigger, not the "interactive agent" shape. (The
+  // product ships the same opener with "the USER" vs "the user" capitalisation,
+  // which is why the match is case-insensitive.)
+  [/an interactive agent in TraeCode/gi, "an interactive agent in a coding IDE"],
 ];
 
 function unflagged(text) {
