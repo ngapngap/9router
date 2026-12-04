@@ -48,12 +48,11 @@ jobs:
       - name: Run Node AF_UNIX and GD2 Vitest suites
         run: |
           set -euo pipefail
-          vitest_dir="$(mktemp -d "${RUNNER_TEMP}/gd2-vitest.XXXXXX")"
-          trap 'rm -rf "$vitest_dir" tests/node_modules package-lock.json' EXIT
+          trap 'rm -rf tests/node_modules package-lock.json tests/package-lock.json' EXIT
           node --test tests/unit/custom-server-private-peer.test.cjs tests/unit/custom-server-h2c.test.cjs
+          npm install -g npm@11
           npm install --no-package-lock --no-audit --no-fund
-          npm --prefix "$vitest_dir" install --no-package-lock --no-audit --no-fund vitest@^4.0.0
-          mv "$vitest_dir/node_modules" tests/node_modules
+          npm --prefix tests install --no-package-lock --no-audit --no-fund
           (
             cd tests
             ./node_modules/.bin/vitest run \
