@@ -27,7 +27,7 @@ const (
 	defaultBodyBytes = 128 << 20
 	retainPerRequest = 4 << 20
 	retainGlobal     = 64 << 20
-	resolveSlots     = 8 // bounds frame bytes/decoder memory and benchmark stream state in aggregate.
+	resolveSlots     = 16 // bounds frame bytes/decoder memory; raised for agentic burst traffic (8 was exhausted at 2026-12-05 17:58 burst).
 	maxTarget        = 12 << 10
 	ipToken          = "X-9R-IPC-Token"
 	bodyReadTimeout  = 2 * time.Minute
