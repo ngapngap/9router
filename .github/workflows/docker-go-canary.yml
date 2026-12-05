@@ -1,0 +1,279 @@
+name: Build and Smoke-Test Go Canary (ARM64)
+
+on:
+  push:
+    branches:
+      - "test/gd2-*"
+  workflow_dispatch:
+
+concurrency:
+  group: docker-go-canary-${{ github.repository }}-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  GHCR_IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  canary-arm64:
+    name: Test, build, and smoke-test Go canary (linux/arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: go-pipe/go.mod
+
+      - name: Run Go vet and race tests
+        run: |
+          set -euo pipefail
+          (cd go-pipe && go vet ./... && go test -race -count=1 ./...)
+          (cd go-pipe/benchmark && go vet ./... && go test -race -count=1 ./...)
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Node AF_UNIX and GD2 Vitest suites
+        run: |
+          set -euo pipefail
+          trap 'rm -rf tests/node_modules package-lock.json tests/package-lock.json' EXIT
+          node --test tests/unit/custom-server-private-peer.test.cjs tests/unit/custom-server-h2c.test.cjs
+          npm install -g npm@11
+          npm install --no-package-lock --no-audit --no-fund
+          npm --prefix tests install --no-package-lock --no-audit --no-fund
+          (
+            cd tests
+            ./node_modules/.bin/vitest run \
+              unit/go-pipe-ipc-v1.test.js \
+              unit/go-pipe-policy.test.js \
+              unit/pipe-usage-rpc.test.js \
+              unit/db-migration-chain.test.js \
+              unit/local-request-peer-trust-3294.test.js \
+              unit/database-export-route.test.js \
+              unit/compatible-model-discovery.test.js \
+              unit/dashboard-guard.test.js \
+              unit/passthrough-single-done.test.js \
+              unit/slim-retained-model-routes.test.js \
+              unit/ci-workflows-slim.test.js
+          )
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ARM64 Go canary image by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.go-canary
+          target: go-canary
+          platforms: linux/arm64
+          outputs: type=image,name=${{ env.GHCR_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            APP_VERSION=gd2-canary-${{ github.sha }}
+            ALPINE_MIRROR=${{ vars.ALPINE_MIRROR || 'dl-cdn.alpinelinux.org' }}
+            NPM_REGISTRY=${{ vars.NPM_REGISTRY || 'https://registry.npmjs.org/' }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=9router-gd2-canary-arm64
+          cache-to: type=gha,mode=max,scope=9router-gd2-canary-arm64
+          provenance: false
+          sbom: false
+
+      - name: Smoke-test ARM64 Go canary lifecycle before tagging
+        env:
+          GHCR_IMAGE: ${{ env.GHCR_IMAGE }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+          # Negative test 1: fail-closed when NINEROUTER_GO_CANARY=1 is omitted
+          set +e
+          neg1_out="$(docker run --rm --platform linux/arm64 "${GHCR_IMAGE}@${IMAGE_DIGEST}" 2>&1)"
+          neg1_rc=$?
+          set -e
+          if [[ "$neg1_rc" -eq 0 ]] || ! grep -q "NINEROUTER_GO_CANARY=1" <<< "$neg1_out"; then
+            echo "Expected fail-closed exit without NINEROUTER_GO_CANARY=1, rc=${neg1_rc}: ${neg1_out}" >&2
+            exit 1
+          fi
+
+          # Negative test 2: fail-closed when replacement child command is passed
+          set +e
+          neg2_out="$(docker run --rm --platform linux/arm64 --env NINEROUTER_GO_CANARY=1 "${GHCR_IMAGE}@${IMAGE_DIGEST}" /bin/sh -c true 2>&1)"
+          neg2_rc=$?
+          set -e
+          if [[ "$neg2_rc" -eq 0 ]]; then
+            echo "Expected fail-closed exit when overriding child command: ${neg2_out}" >&2
+            exit 1
+          fi
+
+          data_dir="$(mktemp -d "${RUNNER_TEMP}/gd2-canary-data.XXXXXX")"
+          chmod 0755 "$data_dir"
+          container="9router-gd2-canary-smoke-${GITHUB_RUN_ID}"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true; sudo rm -rf "$data_dir" >/dev/null 2>&1 || true' EXIT
+
+          docker run --detach \
+            --name "$container" \
+            --platform linux/arm64 \
+            --publish 127.0.0.1:20128:20128 \
+            --env NINEROUTER_GO_CANARY=1 \
+            --env DATA_DIR=/app/data \
+            --volume "${data_dir}:/app/data" \
+            "${GHCR_IMAGE}@${IMAGE_DIGEST}"
+
+          ready=0
+          for attempt in {1..45}; do
+            if health_json="$(curl --fail --silent --show-error http://127.0.0.1:20128/api/health 2>/dev/null)" && grep -Eq '"ok":[[:space:]]*true' <<< "$health_json"; then
+              ready=1
+              echo "Health ready on attempt ${attempt}: ${health_json}"
+              break
+            fi
+            if (( attempt % 5 == 0 )); then
+              echo "Waiting for canary health (${attempt}/45)" >&2
+            fi
+            sleep 2
+          done
+          if [[ "$ready" -ne 1 ]]; then
+            echo "Canary health check failed; container logs follow:" >&2
+            docker logs "$container" || true
+            exit 1
+          fi
+
+          # PID 1 & UID check: Go supervisor runs as PID 1 under node UID
+          docker exec "$container" sh -eu -c 'test "$(cat /proc/1/comm)" = "go-pipe" && test "$(stat -c %u /proc/1)" = "$(id -u node)"'
+
+          # CORS OPTIONS /api/health check
+          opts_resp="$(curl --silent --show-error -D - -o /dev/null -w '\nHTTP_CODE:%{http_code}\n' -X OPTIONS http://127.0.0.1:20128/api/health | tr -d '\r')"
+          opts_code="$(awk -F: '/^HTTP_CODE:/{print $2}' <<< "$opts_resp")"
+          if [[ "$opts_code" != "204" ]] || ! grep -iq '^access-control-allow-origin:[[:space:]]*\*' <<< "$opts_resp"; then
+            echo "OPTIONS /api/health failed (code=${opts_code}): ${opts_resp}" >&2
+            exit 1
+          fi
+
+          # Public /internal/* block & zero IPC token leak
+          internal_health="$(curl --silent -i http://127.0.0.1:20128/internal/health -w '\nHTTP_CODE:%{http_code}\n' | tr -d '\r')"
+          internal_health_code="$(awk -F: '/^HTTP_CODE:/{print $2}' <<< "$internal_health")"
+          if [[ "$internal_health_code" != "404" ]] || grep -iq 'x-9r-ipc-token' <<< "$internal_health"; then
+            echo "Public /internal/health unexpected response (code=${internal_health_code}): ${internal_health}" >&2
+            exit 1
+          fi
+
+          internal_usage_code="$(curl --silent -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:20128/internal/usage)"
+          if [[ "$internal_usage_code" != "404" ]]; then
+            echo "Public POST /internal/usage unexpected status: ${internal_usage_code}" >&2
+            exit 1
+          fi
+
+          # End-to-end Go relay -> private UDS -> Next.js -> SQLite checks
+          auth_resp="$(curl --silent -w '\nHTTP_CODE:%{http_code}\n' http://127.0.0.1:20128/api/auth/status | tr -d '\r')"
+          auth_code="$(awk -F: '/^HTTP_CODE:/{print $2}' <<< "$auth_resp")"
+          if [[ "$auth_code" != "200" ]] || ! grep -q '"authMode":"password"' <<< "$auth_resp"; then
+            echo "GET /api/auth/status failed (code=${auth_code}): ${auth_resp}" >&2
+            exit 1
+          fi
+
+          remote_models_code="$(curl --silent -o /dev/null -w '%{http_code}' http://127.0.0.1:20128/api/v1/models)"
+          if [[ "$remote_models_code" != "401" ]]; then
+            echo "Expected 401 for unauthenticated remote /api/v1/models, got ${remote_models_code}" >&2
+            exit 1
+          fi
+
+          docker exec "$container" node -e '
+            (async () => {
+              const res = await fetch("http://127.0.0.1:20128/api/v1/models");
+              if (res.status !== 200) throw new Error(`Expected 200, got ${res.status}`);
+              const body = await res.json();
+              if (body?.object !== "list" || !Array.isArray(body?.data)) {
+                throw new Error(`Unexpected models payload: ${JSON.stringify(body)}`);
+              }
+            })().catch((err) => { console.error(err); process.exit(1); });
+          '
+
+          # Durable outbox permissions & SQLite migration 004 table check
+          outbox_mode="$(docker exec "$container" stat -c '%a' /app/data/go-usage-outbox.ndjson)"
+          if [[ "$outbox_mode" != "600" ]]; then
+            echo "Expected /app/data/go-usage-outbox.ndjson mode 600, got ${outbox_mode}" >&2
+            exit 1
+          fi
+
+          docker exec --user node "$container" node -e '
+            const { DatabaseSync } = require("node:sqlite");
+            const db = new DatabaseSync("/app/data/db/data.sqlite", { readOnly: true });
+            const row = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name = ?").get("table", "processedUsageEvents");
+            if (!row) throw new Error("Missing processedUsageEvents table");
+          '
+
+          if docker logs "$container" 2>&1 | grep -iqE 'NINEROUTER_IPC_TOKEN|X-9R-IPC-Token'; then
+            echo "Found IPC token string in container logs" >&2
+            exit 1
+          fi
+
+          # Planned graceful shutdown (SIGTERM -> drain -> Node exit -> Go status 0)
+          docker stop --time 75 "$container" >/dev/null
+          stop_exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$container")"
+          if [[ "$stop_exit_code" != "0" ]]; then
+            echo "Expected graceful stop exit code 0, got ${stop_exit_code}; container logs follow:" >&2
+            docker logs "$container" || true
+            exit 1
+          fi
+          echo "Graceful shutdown exited cleanly with code 0"
+
+      - name: Tag verified ARM64 canary digest
+        env:
+          GHCR_IMAGE: ${{ env.GHCR_IMAGE }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          SHA_TAG: gd2-canary-sha-${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            --tag "${GHCR_IMAGE}:${SHA_TAG}" \
+            "${GHCR_IMAGE}@${IMAGE_DIGEST}"
+          echo "CANARY_VERIFIED_DIGEST=${GHCR_IMAGE}@${IMAGE_DIGEST}"
+          echo "CANARY_VERIFIED_TAG=${GHCR_IMAGE}:${SHA_TAG}"
+
+      - name: Summary
+        env:
+          GHCR_IMAGE: ${{ env.GHCR_IMAGE }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          SHA_TAG: gd2-canary-sha-${{ github.sha }}
+        run: |
+          {
+            echo "### Verified GĐ2 Go Canary (linux/arm64)"
+            echo "- Digest: \`${GHCR_IMAGE}@${IMAGE_DIGEST}\`"
+            echo "- Tag: \`${GHCR_IMAGE}:${SHA_TAG}\`"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo ""
+            echo "#### Minimal 1-pass prod server verification (isolated clone, after 23:00 VN)"
+            echo '```bash'
+            echo 'ROLLBACK_DIGEST="$(docker inspect --format '\''{{index .RepoDigests 0}}'\'' 9router)"'
+            echo 'CLONE_DIR="$(mktemp -d /tmp/9router-gd2-canary.XXXXXX)"'
+            echo 'chmod 0755 "$CLONE_DIR"'
+            echo 'cp -a /home/ubuntu/9router/data/. "$CLONE_DIR/"'
+            echo "docker pull ${GHCR_IMAGE}@${IMAGE_DIGEST}"
+            echo 'docker run -d --name 9router-gd2-canary --cpus=1.5 --memory=2g --stop-timeout 75 \'
+            echo '  -p 127.0.0.1:20129:20128 \'
+            echo '  -e NINEROUTER_GO_CANARY=1 -e DATA_DIR=/app/data \'
+            echo "  -v \"\$CLONE_DIR:/app/data\" ${GHCR_IMAGE}@${IMAGE_DIGEST}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
