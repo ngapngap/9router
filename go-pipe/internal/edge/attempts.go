@@ -35,8 +35,18 @@ func parseDecision(res *http.Response, retained bool) (decision, error) {
 	}
 	defer res.Body.Close()
 	if len(action) != 1 || action[0] != "pipe" || res.StatusCode != http.StatusOK || res.Header.Get("Content-Encoding") != "" ||
-		len(res.Header.Values("Content-Type")) != 1 || res.Header.Get("Content-Type") != frameType ||
-		res.ContentLength < 4 || res.ContentLength > 4+ipcv1.MaxMetaBytes+ipcv1.MaxFrameBodyBytes || len(res.TransferEncoding) != 0 {
+		len(res.Header.Values("Content-Type")) != 1 || res.Header.Get("Content-Type") != frameType {
+		return decision{}, errors.New("invalid private action")
+	}
+	// The Node side streams the PIPE frame through its HTTP handler, which
+	// commits chunked transfer encoding for every streamed chat (no
+	// Content-Length). Accept both a bounded explicit length and chunked
+	// framing; DecodePipeFrame still bounds meta and body bytes itself.
+	if len(res.TransferEncoding) == 0 {
+		if res.ContentLength < 4 || res.ContentLength > 4+ipcv1.MaxMetaBytes+ipcv1.MaxFrameBodyBytes {
+			return decision{}, errors.New("invalid private action")
+		}
+	} else if len(res.TransferEncoding) != 1 || res.TransferEncoding[0] != "chunked" {
 		return decision{}, errors.New("invalid private action")
 	}
 	spec, body, err := ipcv1.DecodePipeFrame(res.Body, retained)
