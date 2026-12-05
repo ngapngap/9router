@@ -1,0 +1,866 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "9Router private Go pipe IPC v1 (GĐ2)",
+  "description": "Wire data shapes. x-ipc describes authenticated boundaries and framing; x-maxUtf8Bytes supplements JSON Schema code-point limits. Codecs enforce UTF-8 bytes, unique object keys, integer spelling and transport framing before policy executes. The document does not authorize direct dispatch.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/pipeSpec"
+    },
+    {
+      "$ref": "#/$defs/attemptError"
+    },
+    {
+      "$ref": "#/$defs/commit"
+    },
+    {
+      "$ref": "#/$defs/pipeUsage"
+    },
+    {
+      "$ref": "#/$defs/usageAck"
+    }
+  ],
+  "x-ipc": {
+    "version": 1,
+    "auth": "Every implemented endpoint is POST through the private authenticated UDS listener. No RPC routes via the public listener.",
+    "routes": {
+      "/internal/resolve": {
+        "request": "Original client body once; resolveTarget stamped in X-9R-Orig-Method, X-9R-Orig-Path, X-9R-Orig-Query (raw without ?), X-9R-Body-Retained (0|1).",
+        "response": "X-9R-Action: pipe or passthrough"
+      },
+      "/internal/attempt-error": {
+        "request": "attemptError",
+        "response": "X-9R-Action: pipe or passthrough"
+      },
+      "/internal/commit": {
+        "request": "commit",
+        "response": "Empty on success; only committed can clear account error."
+      },
+      "/internal/peek": {
+        "request": "peekReserved",
+        "response": "Not implemented in GĐ2; reject."
+      },
+      "/internal/usage": {
+        "request": "LF-terminated pipeUsage NDJSON batch",
+        "response": "LF-terminated usageAck NDJSON batch (after DB commit)"
+      }
+    },
+    "frame": {
+      "format": "[4-byte unsigned BE metaLen][pipeSpec UTF-8 JSON][raw body constrained by HTTP framing]",
+      "metadataMaxBytes": 65536,
+      "replacementBodyMaxBytes": 8388608,
+      "note": "keep_client_body requires confirmed original retained bytes and an empty suffix; passthrough is the original inline HTTP response (no IPC frame)."
+    },
+    "controlMaxBytes": 16384,
+    "usageNDJSON": {
+      "maxBatchBytes": 524288,
+      "maxRecords": 64,
+      "maxLineBytesExcludingLF": 8192,
+      "lineSeparator": "LF (required after every record)"
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:/-]+$(?![\\s\\S])",
+      "x-maxUtf8Bytes": 128
+    },
+    "eventId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 384,
+      "pattern": "^[A-Za-z0-9._:/-]+$(?![\\s\\S])",
+      "x-maxUtf8Bytes": 384
+    },
+    "path": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^/(?!/)(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%(?![01][0-9A-Fa-f]|[27][fF]|5[cC])[0-9A-Fa-f]{2})*$(?![\\s\\S])",
+      "not": {
+        "pattern": "/(?:\\.|%2[eE]){1,2}(?:/|$)"
+      }
+    },
+    "query": {
+      "type": "string",
+      "maxLength": 8192,
+      "pattern": "^(?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*$(?![\\s\\S])"
+    },
+    "format": {
+      "enum": [
+        "openai",
+        "openai-responses",
+        "openai-response",
+        "claude",
+        "gemini",
+        "gemini-cli",
+        "vertex",
+        "codex",
+        "antigravity",
+        "kiro",
+        "cursor",
+        "ollama",
+        "commandcode"
+      ]
+    },
+    "usageMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "model",
+        "connectionId",
+        "apiKeyId",
+        "endpoint",
+        "startedAtMs"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9._:/-]+$(?![\\s\\S])",
+          "x-maxUtf8Bytes": 64
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\x00-\\x1f\\x7f]*$(?![\\s\\S])",
+          "x-maxUtf8Bytes": 256
+        },
+        "connectionId": {
+          "$ref": "#/$defs/id"
+        },
+        "apiKeyId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "endpoint": {
+          "$ref": "#/$defs/path"
+        },
+        "startedAtMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "resolveTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "path",
+        "query",
+        "bodyRetained"
+      ],
+      "properties": {
+        "method": {
+          "const": "POST"
+        },
+        "path": {
+          "$ref": "#/$defs/path"
+        },
+        "query": {
+          "$ref": "#/$defs/query"
+        },
+        "bodyRetained": {
+          "type": "boolean"
+        }
+      }
+    },
+    "upstream": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "method",
+        "headers"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:[/?][^#\\\\\\s]*)?$(?![\\s\\S])",
+          "x-maxUtf8Bytes": 4096,
+          "$comment": "Codecs enforce structural path, percent-escape, authority and port bounds; concrete allowed origins/DNS/IP and TLS are transport policy."
+        },
+        "method": {
+          "const": "POST"
+        },
+        "headers": {
+          "type": "object",
+          "maxProperties": 48,
+          "propertyNames": {
+            "maxLength": 64,
+            "pattern": "^[!#$%&'*+.^_`|~0-9a-z-]+$(?![\\s\\S])",
+            "not": {
+              "pattern": "^(?:x-9r-|x-forwarded-|(?:connection|proxy-connection|keep-alive|proxy-authenticate|proxy-authorization|te|trailer|transfer-encoding|upgrade|http2-settings|host|content-length|forwarded|x-real-ip)$)"
+            }
+          },
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 8192,
+            "pattern": "^[\\x20-\\x7e]*$(?![\\s\\S])"
+          }
+        }
+      }
+    },
+    "timeouts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dialMs",
+        "responseHeaderMs",
+        "firstBodyChunkMs",
+        "stallMs"
+      ],
+      "properties": {
+        "dialMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30000
+        },
+        "responseHeaderMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120000
+        },
+        "firstBodyChunkMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 240000
+        },
+        "stallMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600000
+        }
+      }
+    },
+    "normalization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "toolNameMap",
+        "customToolNames",
+        "liftReasoningAliases",
+        "sanitizeClaudeReadArgs",
+        "stripLegacyProxyPrefix",
+        "usageWireBufferTokens",
+        "emitDoneSentinel"
+      ],
+      "properties": {
+        "toolNameMap": {
+          "type": "object",
+          "maxProperties": 256,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[^\\x00-\\x1f\\x7f]*$(?![\\s\\S])",
+            "x-maxUtf8Bytes": 128,
+            "not": {
+              "enum": [
+                "__proto__",
+                "prototype",
+                "constructor"
+              ]
+            }
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[^\\x00-\\x1f\\x7f]*$(?![\\s\\S])",
+            "x-maxUtf8Bytes": 128
+          }
+        },
+        "customToolNames": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[^\\x00-\\x1f\\x7f]*$(?![\\s\\S])",
+            "x-maxUtf8Bytes": 128
+          },
+          "maxItems": 256,
+          "uniqueItems": true
+        },
+        "liftReasoningAliases": {
+          "type": "boolean"
+        },
+        "sanitizeClaudeReadArgs": {
+          "type": "boolean"
+        },
+        "stripLegacyProxyPrefix": {
+          "type": "boolean"
+        },
+        "usageWireBufferTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000
+        },
+        "emitDoneSentinel": {
+          "type": "boolean"
+        }
+      }
+    },
+    "responsePolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "blockNonSseStatus200",
+        "forwardHeaders",
+        "abortTerminalFormat",
+        "truncationCheck",
+        "deferredCompletionMs",
+        "headHoldMs"
+      ],
+      "properties": {
+        "blockNonSseStatus200": {
+          "type": "boolean"
+        },
+        "forwardHeaders": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "retry-after",
+              "x-should-retry",
+              "anthropic-ratelimit-*"
+            ]
+          },
+          "maxItems": 3,
+          "uniqueItems": true
+        },
+        "abortTerminalFormat": {
+          "enum": [
+            "none",
+            "chat_error",
+            "responses_error",
+            "responses_failed"
+          ]
+        },
+        "truncationCheck": {
+          "type": "boolean"
+        },
+        "deferredCompletionMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3000
+        },
+        "headHoldMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2500
+        }
+      }
+    },
+    "peekPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "maxBytes",
+        "deadlineMs"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "none",
+            "autoclaw_queue"
+          ]
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16384
+        },
+        "deadlineMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      },
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "none"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "maxBytes": {
+            "const": 0
+          },
+          "deadlineMs": {
+            "const": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "maxBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16384
+          },
+          "deadlineMs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        }
+      }
+    },
+    "pipeSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "kind",
+        "requestId",
+        "attemptId",
+        "upstream",
+        "bodyAction",
+        "estimatedInputTokens",
+        "upstreamFormat",
+        "clientFormat",
+        "streamMode",
+        "timeouts",
+        "normalization",
+        "responsePolicy",
+        "peekPolicy",
+        "usageMeta"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "kind": {
+          "const": "pipeSpec"
+        },
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "attemptId": {
+          "$ref": "#/$defs/id"
+        },
+        "upstream": {
+          "$ref": "#/$defs/upstream"
+        },
+        "bodyAction": {
+          "enum": [
+            "replace",
+            "keep_client_body"
+          ]
+        },
+        "estimatedInputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "upstreamFormat": {
+          "$ref": "#/$defs/format"
+        },
+        "clientFormat": {
+          "$ref": "#/$defs/format"
+        },
+        "streamMode": {
+          "enum": [
+            "translate",
+            "passthrough",
+            "responses_relay"
+          ]
+        },
+        "timeouts": {
+          "$ref": "#/$defs/timeouts"
+        },
+        "normalization": {
+          "$ref": "#/$defs/normalization"
+        },
+        "responsePolicy": {
+          "$ref": "#/$defs/responsePolicy"
+        },
+        "peekPolicy": {
+          "$ref": "#/$defs/peekPolicy"
+        },
+        "usageMeta": {
+          "$ref": "#/$defs/usageMeta"
+        }
+      }
+    },
+    "attemptError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "kind",
+        "requestId",
+        "attemptId",
+        "connectionId",
+        "seq",
+        "status",
+        "errorClass",
+        "queued"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "kind": {
+          "const": "attemptError"
+        },
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "attemptId": {
+          "$ref": "#/$defs/id"
+        },
+        "connectionId": {
+          "$ref": "#/$defs/id"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 599
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "errorClass": {
+          "enum": [
+            "auth_401",
+            "paywall_queue",
+            "quota_exhausted",
+            "rate_limit",
+            "upstream_5xx",
+            "network"
+          ]
+        },
+        "queued": {
+          "type": "boolean"
+        },
+        "upstreamCode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "messageSnippet": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\x00-\\x1f\\x7f]*$(?![\\s\\S])",
+          "x-maxUtf8Bytes": 256
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "errorClass": {
+                "const": "network"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": null
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "status": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 599
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "queued": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "errorClass": {
+                "const": "paywall_queue"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "commit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "kind",
+        "requestId",
+        "attemptId",
+        "connectionId",
+        "outcome"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "kind": {
+          "const": "commit"
+        },
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "attemptId": {
+          "$ref": "#/$defs/id"
+        },
+        "connectionId": {
+          "$ref": "#/$defs/id"
+        },
+        "outcome": {
+          "enum": [
+            "committed",
+            "cancelled",
+            "terminal"
+          ]
+        }
+      }
+    },
+    "usageTokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "input",
+        "output",
+        "cachedInput",
+        "cacheCreation",
+        "reasoningOutput"
+      ],
+      "properties": {
+        "input": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cachedInput": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cacheCreation": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reasoningOutput": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "pipeUsage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "kind",
+        "eventId",
+        "requestId",
+        "attemptId",
+        "outcome",
+        "usageSource",
+        "committed",
+        "truncated",
+        "tokens",
+        "usageMeta"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "kind": {
+          "const": "pipeUsage"
+        },
+        "eventId": {
+          "$ref": "#/$defs/eventId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "attemptId": {
+          "$ref": "#/$defs/id"
+        },
+        "outcome": {
+          "enum": [
+            "completed",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "usageSource": {
+          "enum": [
+            "reported",
+            "estimated",
+            "missing"
+          ]
+        },
+        "committed": {
+          "const": true
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "tokens": {
+          "$ref": "#/$defs/usageTokens"
+        },
+        "usageMeta": {
+          "$ref": "#/$defs/usageMeta"
+        }
+      },
+      "if": {
+        "properties": {
+          "usageSource": {
+            "const": "missing"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "tokens": {
+            "properties": {
+              "input": {
+                "const": null
+              },
+              "output": {
+                "const": null
+              },
+              "cachedInput": {
+                "const": null
+              },
+              "cacheCreation": {
+                "const": null
+              },
+              "reasoningOutput": {
+                "const": null
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "tokens": {
+            "not": {
+              "properties": {
+                "input": {
+                  "const": null
+                },
+                "output": {
+                  "const": null
+                },
+                "cachedInput": {
+                  "const": null
+                },
+                "cacheCreation": {
+                  "const": null
+                },
+                "reasoningOutput": {
+                  "const": null
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "usageAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "kind",
+        "eventId"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "kind": {
+          "const": "usageAck"
+        },
+        "eventId": {
+          "$ref": "#/$defs/eventId"
+        }
+      }
+    },
+    "peekReserved": false
+  }
+}

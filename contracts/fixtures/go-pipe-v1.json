@@ -1,0 +1,80 @@
+{
+  "pipeSpec": {
+    "v": 1,
+    "kind": "pipeSpec",
+    "requestId": "r1",
+    "attemptId": "a1",
+    "upstream": {
+      "url": "https://upstream.example/chat",
+      "method": "POST",
+      "headers": { "content-type": "application/json" }
+    },
+    "bodyAction": "replace",
+    "estimatedInputTokens": 40,
+    "upstreamFormat": "openai",
+    "clientFormat": "openai-responses",
+    "streamMode": "translate",
+    "timeouts": { "dialMs": 10000, "responseHeaderMs": 60000, "firstBodyChunkMs": 200000, "stallMs": 360000 },
+    "normalization": { "toolNameMap": {}, "customToolNames": [], "liftReasoningAliases": false, "sanitizeClaudeReadArgs": false, "stripLegacyProxyPrefix": false, "usageWireBufferTokens": 0, "emitDoneSentinel": true },
+    "responsePolicy": { "blockNonSseStatus200": true, "forwardHeaders": ["retry-after", "x-should-retry", "anthropic-ratelimit-*"], "abortTerminalFormat": "responses_error", "truncationCheck": true, "deferredCompletionMs": 3000, "headHoldMs": 2500 },
+    "peekPolicy": { "mode": "autoclaw_queue", "maxBytes": 16384, "deadlineMs": 10000 },
+    "usageMeta": { "provider": "autoclaw", "model": "example", "connectionId": "c1", "apiKeyId": null, "endpoint": "/v1/responses", "startedAtMs": 1796200000000 }
+  },
+  "replacementHex": "7b22696e707574223a22f09f9880227d",
+  "attemptErrors": [
+    { "v": 1, "kind": "attemptError", "requestId": "r1", "attemptId": "a1", "connectionId": "c1", "seq": 1, "status": 429, "errorClass": "paywall_queue", "queued": true, "upstreamCode": 810003 },
+    { "v": 1, "kind": "attemptError", "requestId": "r2", "attemptId": "a2", "connectionId": "c2", "seq": 1, "status": 401, "errorClass": "auth_401", "queued": false },
+    { "v": 1, "kind": "attemptError", "requestId": "r3", "attemptId": "a3", "connectionId": "c3", "seq": 1, "status": null, "errorClass": "network", "queued": false }
+  ],
+  "commit": { "v": 1, "kind": "commit", "requestId": "r1", "attemptId": "a1", "connectionId": "c1", "outcome": "committed" },
+  "usage": {
+    "v": 1,
+    "kind": "pipeUsage",
+    "eventId": "r1/a1/final",
+    "requestId": "r1",
+    "attemptId": "a1",
+    "outcome": "cancelled",
+    "usageSource": "reported",
+    "committed": true,
+    "truncated": false,
+    "tokens": { "input": 40, "output": 20, "cachedInput": 0, "cacheCreation": 0, "reasoningOutput": null },
+    "usageMeta": { "provider": "autoclaw", "model": "example", "connectionId": "c1", "apiKeyId": null, "endpoint": "/v1/responses", "startedAtMs": 1796200000000 }
+  },
+  "ack": { "v": 1, "kind": "usageAck", "eventId": "r1/a1/final" },
+  "targets": [
+    { "valid": true, "target": { "method": "POST", "path": "/v1/chat/completions", "query": "key=example%2b&bare&x=a?b", "bodyRetained": true } },
+    { "valid": true, "target": { "method": "POST", "path": "/v1/responses", "query": "", "bodyRetained": false } },
+    { "valid": false, "target": { "method": "POST", "path": "//example.test/a", "query": "", "bodyRetained": false } },
+    { "valid": false, "target": { "method": "POST", "path": "/v1/%2fresponses", "query": "", "bodyRetained": false } },
+    { "valid": false, "target": { "method": "POST", "path": "/v1/%2e./responses", "query": "", "bodyRetained": false } },
+    { "valid": false, "target": { "method": "POST", "path": "/v1/responses", "query": "a=%fg", "bodyRetained": false } },
+    { "valid": false, "target": { "method": "POST", "path": "/v1/responses", "query": "a=#fragment", "bodyRetained": false } },
+    { "valid": false, "target": { "method": "GET", "path": "/v1/responses", "query": "", "bodyRetained": false } }
+  ],
+  "frameCases": [
+    { "name": "valid replacement regardless of retention", "bodyAction": "replace", "body": true, "retained": false, "valid": true },
+    { "name": "keep intact retained bytes", "bodyAction": "keep_client_body", "body": false, "retained": true, "valid": true },
+    { "name": "keep denied after chunked or unknown upload", "bodyAction": "keep_client_body", "body": false, "retained": false, "valid": false },
+    { "name": "keep cannot carry a replacement suffix", "bodyAction": "keep_client_body", "body": true, "retained": true, "valid": false }
+  ],
+  "invalidUpstreamHeaders": [
+    { "content-type": "application/json\n" },
+    { "content-type": "application/json\r" },
+    { "content-type\n": "application/json" },
+    { "proxy-authorization": "redacted" },
+    { "x-9r-forged": "redacted" },
+    { "X-9R-Secret": "redacted" }
+  ],
+  "invalidAckLines": [
+    "{\"v\":1,\"kind\":\"usageAck\",\"eventId\":\"r1/a1/final\",\"\u005cu0065ventId\":\"r2/a2/final\"}\n",
+    "{\"v\":1,\"kind\":\"usageAck\",\"EventId\":\"r1/a1/final\"}\n",
+    "{\"v\":1.0,\"kind\":\"usageAck\",\"eventId\":\"r1/a1/final\"}\n",
+    "{\"v\":1e0,\"kind\":\"usageAck\",\"eventId\":\"r1/a1/final\"}\n",
+    "{\"v\":1,\"kind\":\"usageAck\",\"eventId\":null}\n",
+    "{\"v\":1,\"kind\":\"usageAck\"}\n",
+    "{\"v\":1,\"kind\":\"usageAck\",\"eventId\":\"r1/a1/final\"}",
+    "{\"v\":1,\"kind\":\"usageAck\",\"eventId\":\"r1/a1/final\"}\r\n",
+    "{\"v\":1,\"kind\":\"usageAck\",\"eventId\":\"r1/a1/final\"}{}\n",
+    "\n"
+  ]
+}
