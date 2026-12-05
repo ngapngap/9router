@@ -1,4 +1,10 @@
 import { persistPipeUsageBatch } from "../db/repos/usageRepo.js";
+import { initConsoleLogCapture } from "@/lib/consoleLogBuffer";
+
+// Ensure the console hook is installed in whatever worker executes this
+// route: usage batches arrive on a dedicated IPC request and would
+// otherwise bypass the dashboard console capture initialized in layout.
+initConsoleLogCapture();
 import { encodeUsageAcks, readUsageBatch } from "./ipcV1.mjs";
 
 const MAX_ACCEPTED_AGE_MS = 8 * 24 * 60 * 60 * 1000;
