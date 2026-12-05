@@ -20,7 +20,6 @@ const failure = () => new Error('Outbound proxy policy unavailable');
 
 export function installLiveOutboundSettings(settings) {
   if (!settings || (settings.outboundProxyEnabled && !validUrl(typeof settings.outboundProxyUrl === "string" ? settings.outboundProxyUrl.trim() : null, PROXY_PROTOCOLS))) {
-    console.error('[EGRESS-DBG] resolveCanaryCredentials throw:', JSON.stringify({ route: { source: route?.source, proxyPoolId: route?.proxyPoolId, proxyPool: !!route?.proxyPool, connectionProxyEnabled: route?.connectionProxyEnabled, connectionProxyUrl: route?.connectionProxyUrl, vercelRelayUrl: route?.vercelRelayUrl }, input: { proxyPoolId: input.proxyPoolId, connectionProxyPoolId: input.connectionProxyPoolId, connectionProxyEnabled: input.connectionProxyEnabled } }));
     throw failure();
   }
   applyOutboundProxyEnv(settings);
@@ -37,7 +36,6 @@ export async function resolveCanaryCredentials(credentials, settings, targetUrl 
     || (route.proxyPoolId && !route.proxyPool && route.source !== 'legacy')
     || (route.connectionProxyEnabled && !route.connectionProxyUrl)
     || (route.vercelRelayUrl && !validUrl(route.vercelRelayUrl, new Set(['https:', 'http:'])))) {
-    console.error('[EGRESS-DBG] resolveCanaryCredentials throw:', JSON.stringify({ route: { source: route?.source, proxyPoolId: route?.proxyPoolId, proxyPool: !!route?.proxyPool, connectionProxyEnabled: route?.connectionProxyEnabled, connectionProxyUrl: route?.connectionProxyUrl, vercelRelayUrl: route?.vercelRelayUrl }, input: { proxyPoolId: input.proxyPoolId, connectionProxyPoolId: input.connectionProxyPoolId, connectionProxyEnabled: input.connectionProxyEnabled } }));
     throw failure();
   }
   // No await between installing this attempt's settings and leasing the route.
