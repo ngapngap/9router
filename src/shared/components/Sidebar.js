@@ -21,6 +21,7 @@ const navItems = [
 ];
 
 const systemItems = [
+  { href: "/dashboard/console-log", label: "Console Log", icon: "terminal" },
   { href: "/dashboard/proxy-pools", label: "Proxy Pools", icon: "lan" },
 ];
 

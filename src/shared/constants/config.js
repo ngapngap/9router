@@ -1,6 +1,11 @@
 import pkg from "../../../package.json" with { type: "json" };
 
 // App configuration
+export const CONSOLE_LOG_CONFIG = {
+  maxLines: 200,
+  pollIntervalMs: 1000,
+};
+
 export const APP_CONFIG = {
   name: "9Router Proxy",
   description: "AI Infrastructure Management",
