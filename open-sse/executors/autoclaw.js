@@ -119,6 +119,11 @@ function jwtClaim(token, key) {
 }
 
 const FLAGGED = [
+  // AutoClaw desktop's new session banner fingerprints the concrete model
+  // name ("This conversation is powered by glm-5.4"). Verified live
+  // 2026-12-06: any concrete model token 406s, wording "the GLM model"
+  // passes. Route to a generic family mention.
+  [/This conversation is powered by [\w.\-:]+/gi, "This conversation is powered by a GLM model"],
   [/You are a Claude agent, built on Anthropic's Claude Agent SDK\.?/gi, "You are a coding assistant."],
   [/(?:Anthropic's |the )?Claude Agent SDK/gi, "the agent framework"],
   [/You are an AI agent powered by DeepSeek Harness/gi, "You are an AI agent powered by DeepSeek-Harness"],
