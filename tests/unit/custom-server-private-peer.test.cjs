@@ -161,3 +161,85 @@ test("TCP cannot reach private handlers or preserve client-supplied canary proof
   assert.equal((await send(remote, "/api/health", headers)).status, 200);
   assert.equal(calls, 1);
 });
+
+test("stopping and unhandled errors preserve passthrough action on resolve/attempt-error but not health", async () => {
+  const { ENDPOINTS, parseResolveHeaders } = await import("../../src/lib/goPipe/ipcV1.mjs");
+  let stopping = true;
+  let shouldThrow = false;
+  const handle = createPrivateHandler({
+    token: proof,
+    peerToken,
+    endpoints: ENDPOINTS,
+    parseResolveHeaders,
+    isInternalTarget,
+    stopping: () => stopping,
+    app: async () => {
+      if (shouldThrow) throw new Error("boom");
+    },
+  });
+
+  const invoke = async (url, method = "POST") => {
+    const out = { status: null, headers: {}, ended: false };
+    const rawHeaders = [
+      "x-9r-ipc-token", proof,
+      "x-9r-real-ip", "203.0.113.9",
+      "x-9r-via-proxy", "0",
+      "x-9r-orig-method", "POST",
+      "x-9r-orig-path", "/v1/chat/completions",
+      "x-9r-orig-query", "",
+      "x-9r-body-retained", "1",
+    ];
+    const headers = {};
+    const headersDistinct = {};
+    for (let i = 0; i < rawHeaders.length; i += 2) {
+      headers[rawHeaders[i]] = rawHeaders[i + 1];
+      headersDistinct[rawHeaders[i]] = [rawHeaders[i + 1]];
+    }
+    const req = {
+      url,
+      method,
+      headers,
+      headersDistinct,
+      rawHeaders,
+    };
+    const resHeaders = {};
+    const res = {
+      headersSent: false,
+      writeHead(status, reason, headers) {
+        const extra = typeof reason === "string" ? headers : reason;
+        this.headersSent = true;
+        out.status = status;
+        if (extra && typeof extra === "object") {
+          for (const [k, v] of Object.entries(extra)) resHeaders[k.toLowerCase()] = v;
+        }
+        out.headers = { ...resHeaders };
+      },
+      setHeader(k, v) { resHeaders[k.toLowerCase()] = v; },
+      getHeader(k) { return resHeaders[k.toLowerCase()]; },
+      getHeaderNames() { return Object.keys(resHeaders); },
+      removeHeader(k) { delete resHeaders[k.toLowerCase()]; },
+      end() { out.ended = true; },
+      destroy() {},
+    };
+    await handle(req, res);
+    return out;
+  };
+
+  const resolveStop = await invoke(ENDPOINTS.resolve, "POST");
+  assert.equal(resolveStop.status, 503);
+  assert.equal(resolveStop.headers["x-9r-action"], "passthrough");
+
+  const attemptStop = await invoke(ENDPOINTS.attemptError, "POST");
+  assert.equal(attemptStop.status, 503);
+  assert.equal(attemptStop.headers["x-9r-action"], "passthrough");
+
+  const healthStop = await invoke("/internal/health", "GET");
+  assert.equal(healthStop.status, 503);
+  assert.equal(healthStop.headers["x-9r-action"], undefined);
+
+  stopping = false;
+  shouldThrow = true;
+  const resolveThrow = await invoke(ENDPOINTS.resolve, "POST");
+  assert.equal(resolveThrow.status, 500);
+  assert.equal(resolveThrow.headers["x-9r-action"], "passthrough");
+});

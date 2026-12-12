@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -18,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"nine-router/go-pipe/internal/ipcv1"
@@ -178,14 +181,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	select {
 	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
 	default:
 		// Still delegate through the exact authenticated resolve path. Do not treat
 		// concurrency exhaustion as permission to run a protected lane inline.
 		publicError(w, http.StatusServiceUnavailable, "request capacity exhausted")
 		return
 	}
-	s.resolve(w, r, h)
+	var slotOnce sync.Once
+	releaseSlot := func() { slotOnce.Do(func() { <-s.slots }) }
+	defer releaseSlot()
+	s.resolve(w, r, h, releaseSlot)
 }
 
 func safePublicTarget(r *http.Request) bool {
@@ -275,7 +280,7 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, h http.Header) {
 	body, tracked := requestBody(r)
 	res, err := s.call(r.Context(), r.Method, r.URL.RequestURI(), r.Host, h, body, r.ContentLength)
 	if err != nil {
-		requestError(w, r, tracked, err)
+		requestError(w, r, tracked, "relay", err)
 		return
 	}
 	defer res.Body.Close()
@@ -297,13 +302,39 @@ func requestBody(r *http.Request) (io.ReadCloser, *trackingBody) {
 	return tracked, tracked
 }
 
-func requestError(w http.ResponseWriter, r *http.Request, body *trackingBody, err error) {
+// classifyIPCError maps IPC transport/framing errors to fixed, secret-free labels.
+func classifyIPCError(err error) string {
+	switch {
+	case errors.Is(err, errInvalidPrivateAction):
+		return "invalid_private_action"
+	case errors.Is(err, context.Canceled):
+		return "context_canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "ipc_timeout"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "ipc_eof"
+	case errors.Is(err, syscall.EPIPE), errors.Is(err, syscall.ECONNRESET):
+		return "ipc_reset"
+	case errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, os.ErrNotExist):
+		return "ipc_dial_failed"
+	case errors.Is(err, ipcv1.ErrPartial), errors.Is(err, ipcv1.ErrInvalid), errors.Is(err, ipcv1.ErrOversize), errors.Is(err, ipcv1.ErrRetention):
+		return "ipc_frame_error"
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return "ipc_timeout"
+	}
+	return "ipc_transport_error"
+}
+
+func requestError(w http.ResponseWriter, r *http.Request, body *trackingBody, phase string, err error) {
 	var limit *http.MaxBytesError
 	if body != nil && body.over.Load() || errors.As(err, &limit) {
 		publicError(w, http.StatusRequestEntityTooLarge, "request body too large")
 		return
 	}
 	if r.Context().Err() == nil {
+		log.Printf("go-pipe 502 phase=%s reason=%s", phase, classifyIPCError(err))
 		publicError(w, http.StatusBadGateway, "router backend unavailable")
 	}
 }

@@ -166,12 +166,18 @@ function createPrivateHandler({ token, peerToken, endpoints, parseResolveHeaders
   const expected = Buffer.from(token, "ascii");
   const callbacks = new Set([endpoints.attemptError, endpoints.commit, endpoints.usage]);
   return async (req, res) => {
-    const reject = (status) => { res.writeHead(status, { "cache-control": "no-store", connection: "close" }); res.end(); };
+    const reject = (status, passthroughAction = false) => {
+      const headers = { "cache-control": "no-store", connection: "close" };
+      if (passthroughAction) headers["x-9r-action"] = "passthrough";
+      res.writeHead(status, headers);
+      res.end();
+    };
     const proof = readHeader(req, "x-9r-ipc-token");
     if (typeof proof !== "string" || proof.length !== expected.length
       || !HEX_TOKEN.test(proof) || !timingSafeEqual(Buffer.from(proof, "ascii"), expected)) return reject(403);
-    if (stopping()) return reject(503);
     const original = req.url;
+    const allowAction = original === endpoints.resolve || original === endpoints.attemptError;
+    if (stopping()) return reject(503, allowAction);
     if (original === "/internal/health") {
       if (req.method !== "GET") return reject(405);
       res.writeHead(204, { "cache-control": "no-store" });
@@ -184,7 +190,7 @@ function createPrivateHandler({ token, peerToken, endpoints, parseResolveHeaders
     if ((resolving || callback) && req.method !== "POST") return reject(405);
     const peer = callback ? {} : authenticatePeer(req);
     if (!peer) return reject(403);
-    restrictResponse(res, resolving || original === endpoints.attemptError);
+    restrictResponse(res, allowAction);
     let target;
     if (resolving) {
       try {
@@ -201,7 +207,7 @@ function createPrivateHandler({ token, peerToken, endpoints, parseResolveHeaders
     } catch {
       // Do not log errors from private requests: they may include raw URLs or control headers.
       if (res.headersSent) res.destroy();
-      else reject(500);
+      else reject(500, allowAction);
     }
   };
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -381,7 +383,7 @@ func TestRetryInlineStreamOutlivesControlTimerAndCancelsWithClient(t *testing.T)
 			done := make(chan any, 1)
 			go func() {
 				defer func() { done <- recover() }()
-				s.runAttempts(ctx, w, req, decision{spec: spec, body: []byte(`{"stream":true}`)}, pre, false, nil, func() {})
+				s.runAttempts(ctx, w, req, decision{spec: spec, body: []byte(`{"stream":true}`)}, pre, false, nil, func() {}, func() {})
 			}()
 			var b *controlledInline
 			select {
@@ -439,3 +441,101 @@ func (b *controlledInline) Read(p []byte) (int, error) {
 	}
 }
 func (*controlledInline) Close() error { return nil }
+
+func TestIPCTransportTimeoutsPreventKeepAliveRaceAndPrematureHeaderCutoff(t *testing.T) {
+	c := newIPC(t.TempDir() + "/node.sock")
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport, got %T", c.Transport)
+	}
+	if tr.IdleConnTimeout >= 75*time.Second || tr.IdleConnTimeout != 30*time.Second {
+		t.Fatalf("IdleConnTimeout = %v; want 30s (< Node 75s keepAliveTimeout)", tr.IdleConnTimeout)
+	}
+	if tr.ResponseHeaderTimeout < precommitTimeout {
+		t.Fatalf("ResponseHeaderTimeout = %v; want >= %v", tr.ResponseHeaderTimeout, precommitTimeout)
+	}
+	if controlTimeout < 60*time.Second {
+		t.Fatalf("controlTimeout = %v; want >= 60s", controlTimeout)
+	}
+}
+
+func TestResolveSlotReleasedDuringActiveInlineStream(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	inlineBody := &controlledInline{ctx: ctx, reading: make(chan struct{}), release: make(chan struct{})}
+	var calls atomic.Int32
+	s := testIngress(t, 4096, func(req *http.Request) (*http.Response, error) {
+		_, _ = io.Copy(io.Discard, req.Body)
+		req.Body.Close()
+		h := make(http.Header)
+		h.Set("X-9R-Action", "passthrough")
+		if calls.Add(1) == 1 {
+			h.Set("Content-Type", "text/event-stream")
+			return &http.Response{StatusCode: 200, Body: inlineBody, Header: h}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Header: h}, nil
+	})
+	for i := 0; i < resolveSlots-1; i++ {
+		s.slots <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < resolveSlots-1; i++ {
+			<-s.slots
+		}
+	}()
+
+	firstDone := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"stream":true}`)).WithContext(ctx)
+		s.ServeHTTP(w, req)
+		firstDone <- w.Code
+	}()
+
+	select {
+	case <-inlineBody.reading:
+	case <-time.After(time.Second):
+		t.Fatal("first inline stream never started reading")
+	}
+
+	w2 := httptest.NewRecorder()
+	s.ServeHTTP(w2, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"stream":false}`)))
+	if w2.Code != http.StatusOK || w2.Body.String() != "ok" {
+		t.Fatalf("second request blocked or failed while first inline stream open: status=%d body=%q", w2.Code, w2.Body.String())
+	}
+
+	close(inlineBody.release)
+	select {
+	case code := <-firstDone:
+		if code != http.StatusOK {
+			t.Fatalf("first stream status=%d", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first stream did not finish")
+	}
+}
+
+func TestClassifyIPCErrorFixedLabels(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{errInvalidPrivateAction, "invalid_private_action"},
+		{context.Canceled, "context_canceled"},
+		{context.DeadlineExceeded, "ipc_timeout"},
+		{io.EOF, "ipc_eof"},
+		{syscall.EPIPE, "ipc_reset"},
+		{syscall.ECONNREFUSED, "ipc_dial_failed"},
+		{ipcv1.ErrPartial, "ipc_frame_error"},
+		{fmt.Errorf("dial tcp 10.0.0.1:443: %w https://secret.example/token=xyz", errors.New("raw")), "ipc_transport_error"},
+	}
+	for _, tc := range cases {
+		got := classifyIPCError(tc.err)
+		if got != tc.want {
+			t.Errorf("classifyIPCError(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+		if strings.Contains(got, "secret") {
+			t.Errorf("classifyIPCError leaked secret text: %q", got)
+		}
+	}
+}
