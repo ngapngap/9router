@@ -81,7 +81,7 @@ vi.mock("@/lib/usageDb.js", () => ({
   saveRequestDetail: vi.fn(async () => {}),
 }));
 
-const FORCED = ["autoclaw", "workbuddy", "workbuddy-ai", "opencode"];
+const FORCED = ["autoclaw", "codex", "opencode", "workbuddy", "workbuddy-ai"];
 const NOT_FORCED = [
   "cerebras", "fireworks", "glm", "glm-cn", "kilocode", "kimi", "kiro",
   "nvidia", "ollama", "opencode-go", "opencode-zen", "openrouter",
@@ -140,7 +140,7 @@ describe("forceStream provider config", { timeout: 20_000 }, () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("only the four retained stream-only providers force streaming", async () => {
+  it("only the five retained providers force streaming by default", async () => {
     const { PROVIDERS } = await import("../../open-sse/config/providers.js");
     const forcedIds = Object.entries(PROVIDERS).filter(([, config]) => config.forceStream === true).map(([id]) => id);
     expect(forcedIds.sort()).toEqual([...FORCED].sort());
@@ -149,7 +149,7 @@ describe("forceStream provider config", { timeout: 20_000 }, () => {
       expect(PROVIDERS[id], `${id} remains registered`).toBeDefined();
       expect(PROVIDERS[id].forceStream, `${id} not forced`).not.toBe(true);
     }
-    for (const id of ["openai", "codex", "commandcode"]) {
+    for (const id of ["openai", "commandcode"]) {
       expect(PROVIDERS[id], `${id} was not restored just for forceStream`).toBeUndefined();
     }
   });

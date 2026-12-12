@@ -18,9 +18,11 @@ import (
 const (
 	maxAttempts      = 3
 	precommitTimeout = 6 * time.Minute
-	controlTimeout   = 15 * time.Second
+	controlTimeout   = 90 * time.Second
 	frameType        = "application/octet-stream"
 )
+
+var errInvalidPrivateAction = errors.New("invalid private action")
 
 type decision struct {
 	spec   ipcv1.PipeSpec
@@ -36,7 +38,7 @@ func parseDecision(res *http.Response, retained bool) (decision, error) {
 	defer res.Body.Close()
 	if len(action) != 1 || action[0] != "pipe" || res.StatusCode != http.StatusOK || res.Header.Get("Content-Encoding") != "" ||
 		len(res.Header.Values("Content-Type")) != 1 || res.Header.Get("Content-Type") != frameType {
-		return decision{}, errors.New("invalid private action")
+		return decision{}, errInvalidPrivateAction
 	}
 	// The Node side streams the PIPE frame through its HTTP handler, which
 	// commits chunked transfer encoding for every streamed chat (no
@@ -44,16 +46,16 @@ func parseDecision(res *http.Response, retained bool) (decision, error) {
 	// framing; DecodePipeFrame still bounds meta and body bytes itself.
 	if len(res.TransferEncoding) == 0 {
 		if res.ContentLength < 4 || res.ContentLength > 4+ipcv1.MaxMetaBytes+ipcv1.MaxFrameBodyBytes {
-			return decision{}, errors.New("invalid private action")
+			return decision{}, errInvalidPrivateAction
 		}
 	} else if len(res.TransferEncoding) != 1 || res.TransferEncoding[0] != "chunked" {
-		return decision{}, errors.New("invalid private action")
+		return decision{}, errInvalidPrivateAction
 	}
 	spec, body, err := ipcv1.DecodePipeFrame(res.Body, retained)
 	return decision{spec: spec, body: body}, err
 }
 
-func (s *Server) resolve(w http.ResponseWriter, r *http.Request, h http.Header) {
+func (s *Server) resolve(w http.ResponseWriter, r *http.Request, h http.Header, releaseSlot func()) {
 	body, tracked := requestBody(r)
 	length := r.ContentLength
 	retained := tracked == nil && length == 0 && len(r.TransferEncoding) == 0
@@ -94,7 +96,7 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request, h http.Header) 
 	res, err := s.call(ctx, http.MethodPost, ipcv1.ResolvePath, r.Host, h, body, length)
 	body = nil
 	if err != nil {
-		requestError(w, r, tracked, err)
+		requestError(w, r, tracked, "resolve", err)
 		return
 	}
 	if tracked != nil && tracked.over.Load() {
@@ -104,12 +106,15 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request, h http.Header) 
 	}
 	next, err := parseDecision(res, retained)
 	if err != nil {
-		requestError(w, r, tracked, err)
+		requestError(w, r, tracked, "resolve_decision", err)
 		return
 	}
 	if next.inline != nil {
 		defer next.inline.Body.Close()
 		release()
+		if releaseSlot != nil {
+			releaseSlot()
+		}
 		if !precommit.Stop() || ctx.Err() != nil {
 			uncommittedError(w)
 			return
@@ -124,10 +129,10 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request, h http.Header) 
 		}
 		return
 	}
-	s.runAttempts(ctx, w, r, next, precommit, retained, &original, release)
+	s.runAttempts(ctx, w, r, next, precommit, retained, &original, release, releaseSlot)
 }
 
-func (s *Server) runAttempts(ctx context.Context, w http.ResponseWriter, r *http.Request, next decision, precommit *time.Timer, retained bool, original *[]byte, release func()) {
+func (s *Server) runAttempts(ctx context.Context, w http.ResponseWriter, r *http.Request, next decision, precommit *time.Timer, retained bool, original *[]byte, release, releaseSlot func()) {
 	requestID := next.spec.RequestID
 	attempts := make(map[string]bool, maxAttempts)
 	for seq := 1; seq <= maxAttempts; seq++ {
@@ -189,6 +194,9 @@ func (s *Server) runAttempts(ctx context.Context, w http.ResponseWriter, r *http
 					return false
 				}
 				release()
+				if releaseSlot != nil {
+					releaseSlot()
+				}
 				h := w.Header()
 				h.Set("Content-Type", "text/event-stream")
 				h.Set("Cache-Control", "no-cache")
@@ -251,7 +259,7 @@ func (s *Server) runAttempts(ctx context.Context, w http.ResponseWriter, r *http
 			controlTimer.Stop()
 			cancel()
 			stop("terminal")
-			requestError(w, r, nil, err)
+			requestError(w, r, nil, "attempt_error", err)
 			return
 		}
 		next, err = parseDecision(decisionRes, retained)
@@ -259,7 +267,7 @@ func (s *Server) runAttempts(ctx context.Context, w http.ResponseWriter, r *http
 		if err != nil {
 			cancel()
 			stop("terminal")
-			requestError(w, r, nil, err)
+			requestError(w, r, nil, "attempt_error_decision", err)
 			return
 		}
 		if !controlStopped || retryCtx.Err() != nil {
@@ -275,6 +283,9 @@ func (s *Server) runAttempts(ctx context.Context, w http.ResponseWriter, r *http
 		}
 		if next.inline != nil {
 			release()
+			if releaseSlot != nil {
+				releaseSlot()
+			}
 			// Node owns the inline response. Neither precommit timer may
 			// cut its stream once the validated transfer starts; client and
 			// supervisor cancellation still propagate through retryCtx.

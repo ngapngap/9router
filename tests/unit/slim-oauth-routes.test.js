@@ -2,6 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ device: vi.fn(), poll: vi.fn(), create: vi.fn(), pasted: vi.fn(), exchange: vi.fn(), refresh: vi.fn(), profile: vi.fn(), cache: vi.fn() }));
 vi.mock("next/server", () => ({ NextResponse: { json: (body, init = {}) => new Response(JSON.stringify(body), { ...init, headers: { "Content-Type": "application/json", ...init.headers } }) } }));
+vi.mock("@/lib/auth/dashboardSession", () => ({ getDashboardAuthSession: async () => null }));
 vi.mock("@/models", () => ({ createProviderConnection: mocks.create }));
 vi.mock("@/lib/oauth/providers", () => ({ getProviderNames: () => ["autoclaw", "glm", "workbuddy", "workbuddy-ai", "kiro", "kimi", "kilocode"], requestDeviceCode: mocks.device, pollForToken: mocks.poll, validatePastedAutoClawToken: mocks.pasted }));
 vi.mock("@/lib/oauth/services/kiro", () => ({ KiroService: class { buildSocialLoginUrl(provider, challenge, state) { return `https://prod.us-east-1.auth.desktop.kiro.dev/login?provider=${provider}&state=${state}`; } exchangeSocialCode(...args) { return mocks.exchange(...args); } refreshToken(...args) { return mocks.refresh(...args); } extractEmailFromJWT() { return "user@example.test"; } } }));
@@ -24,7 +25,7 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("retained OAuth route security", () => {
-  it.each(["constructor", "__proto__", "claude", "codex", "unknown"])("rejects unknown/removed provider %s", async (provider) => {
+  it.each(["constructor", "__proto__", "claude", "unknown"])("rejects unknown/removed provider %s", async (provider) => {
     expect((await GET(request(provider, "device-code"), params(provider, "device-code"))).status).toBe(400);
     expect((await POST(request(provider, "poll", {}), params(provider, "poll"))).status).toBe(400);
     expect(mocks.device).not.toHaveBeenCalled(); expect(mocks.poll).not.toHaveBeenCalled();

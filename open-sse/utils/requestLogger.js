@@ -69,25 +69,15 @@ function writeJsonFile(sessionPath, filename, data) {
   }
 }
 
-// Mask sensitive data in headers (DISABLED - keep full token for testing)
+// Debug logs intentionally preserve application header details. Server-generated
+// peer/IPC control headers must never be written, even in debug mode.
 function maskSensitiveHeaders(headers) {
   if (!headers) return {};
-  return { ...headers };
-  
-  // Old masking code (disabled):
-  // const masked = { ...headers };
-  // const sensitiveKeys = ["authorization", "x-api-key", "cookie", "token"];
-  // 
-  // for (const key of Object.keys(masked)) {
-  //   const lowerKey = key.toLowerCase();
-  //   if (sensitiveKeys.some(sk => lowerKey.includes(sk))) {
-  //     const value = masked[key];
-  //     if (value && value.length > 20) {
-  //       masked[key] = value.slice(0, 10) + "..." + value.slice(-5);
-  //     }
-  //   }
-  // }
-  // return masked;
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => {
+    const lower = name.toLowerCase();
+    if (headers["x-9r-go-peer"] === "1" && lower.startsWith("x-9r-")) return false;
+    return lower !== "x-9r-peer-token" && lower !== "x-9r-ipc-token" && !lower.startsWith("x-9r-go-");
+  }));
 }
 
 // No-op logger when logging is disabled
@@ -112,11 +102,12 @@ function createNoOpLogger() {
  * @param {string} sourceFormat - Source format from client (claude, openai, etc.)
  * @param {string} targetFormat - Target format to provider (antigravity, gemini-cli, etc.)
  * @param {string} model - Model name
+ * @param {boolean} disabled - disable raw logging for authenticated private ingress
  * @returns {Promise<object>} Promise that resolves to logger object with methods to log each stage
  */
-export async function createRequestLogger(sourceFormat, targetFormat, model) {
-  // Return no-op logger if logging is disabled
-  if (!LOGGING_ENABLED) {
+export async function createRequestLogger(sourceFormat, targetFormat, model, disabled = false) {
+  // Always avoid raw request/response logs for the private ingress path.
+  if (!LOGGING_ENABLED || disabled) {
     return createNoOpLogger();
   }
   

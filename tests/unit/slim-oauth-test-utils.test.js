@@ -91,3 +91,12 @@ describe("retained credential probes", () => {
     expect(JSON.stringify(mocks.update.mock.calls)).not.toMatch(/secret-token|secret-proxy/);
   });
 });
+
+it("tests a Codex account without leaking bearer or changing its configured egress", async () => {
+  const proxy = { connectionProxyEnabled: true, connectionProxyUrl: "http://proxy.test:3128", strictProxy: true };
+  const result = await testOAuthConnection({ provider: "codex", accessToken: "private", providerSpecificData: { chatgptAccountId: "account" } }, proxy);
+  expect(result.valid).toBe(true);
+  expect(mocks.proxyFetch).toHaveBeenCalledWith("https://chatgpt.com/backend-api/wham/usage", expect.objectContaining({ headers: { Authorization: "Bearer private", "ChatGPT-Account-ID": "account" } }), proxy);
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  expect(JSON.stringify(result)).not.toContain("private");
+});

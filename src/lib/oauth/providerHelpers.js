@@ -39,3 +39,16 @@ export async function fetchKiroProfileArn(accessToken, region = "us-east-1", pro
 }
 
 export { decodeJwtPayload as decodeKiroJwtPayload };
+
+// Display and upstream account metadata only; decoding is not authentication.
+export function extractCodexAccountInfo(token) {
+  const payload = decodeJwtPayload(token);
+  const auth = payload?.["https://api.openai.com/auth"];
+  const profile = payload?.["https://api.openai.com/profile"];
+  const text = value => typeof value === "string" && value.length <= 254 && !/[\u0000-\u001f\u007f]/.test(value) ? value : undefined;
+  return Object.fromEntries(Object.entries({
+    email: text(profile?.email || payload?.email),
+    chatgptAccountId: text(auth?.chatgpt_account_id),
+    chatgptPlanType: text(auth?.chatgpt_plan_type),
+  }).filter(([, value]) => !!value));
+}

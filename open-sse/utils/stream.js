@@ -216,6 +216,8 @@ export function createSSEStream(options = {}) {
   let openAIResponsesTerminalSeen = false;
   let openAIResponsesDoneSent = false;
   let streamDoneSent = false;  // track duplicate [DONE] across transform + flush
+  let skipDuplicateDoneSeparator = false;
+  const isDoneLine = (line) => line.startsWith("data:") && line.slice(5).trim() === "[DONE]";
   let finalized = false;
   let completionFlushTimer = null;
   // Truncation tracking: did the upstream ever send its terminal event, and did the
@@ -541,6 +543,10 @@ export function createSSEStream(options = {}) {
 
         // Passthrough mode: normalize and forward
         if (mode === STREAM_MODE.PASSTHROUGH) {
+          if (skipDuplicateDoneSeparator) {
+            skipDuplicateDoneSeparator = false;
+            if (!trimmed) continue;
+          }
           // A frame's blank separator line is not a frame: it is merged into the held head and
           // released with it, never emitted on its own ahead of the answer it belongs to.
           if (!trimmed && !released && holdUntilCommit()) {
@@ -557,16 +563,18 @@ export function createSSEStream(options = {}) {
           // `parsed` is scoped to the try block).
           let relayed = null;
 
-          if (trimmed.startsWith("data:") && trimmed.slice(5).trim() === "[DONE]") {
-            // Upstream sent its own close sentinel: record it so flush() does not
-            // enqueue a second [DONE]. The line itself is forwarded below.
+          if (isDoneLine(trimmed)) {
+            // Keep the first close and drop only a repeated sentinel and its separator.
+            // Continue reading the stream: usage trailers may arrive after [DONE].
+            if (relayTerminatesOnDone && streamDoneSent) {
+              skipDuplicateDoneSeparator = true;
+              continue;
+            }
             streamDoneSent = true;
             if (relayTerminatesOnDone) relayedCloseSeen = true;
             upstreamTerminalSeen = true;
             clientCloseSeen = true;
-          }
-
-          if (trimmed.startsWith("data:") && trimmed.slice(5).trim() !== "[DONE]") {
+          } else if (trimmed.startsWith("data:")) {
             try {
               let parsed = JSON.parse(trimmed.slice(5).trim());
               relayed = parsed;
@@ -891,7 +899,9 @@ export function createSSEStream(options = {}) {
           && sourceFormat === FORMATS.OPENAI_RESPONSES;
 
         if (mode === STREAM_MODE.PASSTHROUGH) {
-          if (buffer) {
+          const tail = buffer.trim();
+          const duplicateDoneTail = relayTerminatesOnDone && streamDoneSent && isDoneLine(tail);
+          if (buffer && !duplicateDoneTail && !(skipDuplicateDoneSeparator && !tail)) {
             let output = buffer;
             if (buffer.startsWith("data:") && !buffer.startsWith("data: ")) {
               output = "data: " + buffer.slice(5);

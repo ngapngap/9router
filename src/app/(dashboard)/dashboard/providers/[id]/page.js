@@ -18,6 +18,8 @@ import ModelRow from "./ModelRow";
 import PassthroughModelsSection from "./PassthroughModelsSection";
 import CompatibleModelsSection from "./CompatibleModelsSection";
 import ConnectionRow from "./ConnectionRow";
+import BulkImportCodexModal from "./BulkImportCodexModal";
+import CodexSignInModal from "./CodexSignInModal";
 import AddApiKeyModal from "./AddApiKeyModal";
 import EditCompatibleNodeModal from "./EditCompatibleNodeModal";
 import AddCustomModelModal from "./AddCustomModelModal";
@@ -41,6 +43,7 @@ export default function ProviderDetailPage() {
   const [providerNode, setProviderNode] = useState(null);
   const [proxyPools, setProxyPools] = useState([]);
   const [showOAuthModal, setShowOAuthModal] = useState(false);
+  const [showCodexImport, setShowCodexImport] = useState(false);
   const [showAddApiKeyModal, setShowAddApiKeyModal] = useState(false);
   const [addConnectionError, setAddConnectionError] = useState("");
   const [showBulkImportAutoClaw, setShowBulkImportAutoClaw] = useState(false);
@@ -798,6 +801,7 @@ export default function ProviderDetailPage() {
                 connection={conn}
                 proxyPools={proxyPools}
                 isOAuth={isOAuth}
+                showCodexCredits={providerId === "codex" && ["oauth", "access_token"].includes(conn.authType)}
                 isFirst={index === 0}
                 isLast={index === connections.length - 1}
                 onMoveUp={() => handleSwapPriority(index, index - 1)}
@@ -1209,6 +1213,7 @@ export default function ProviderDetailPage() {
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <h2 className="text-lg font-semibold">Connections</h2>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
+              {providerId === "codex" && <Button size="sm" variant="secondary" icon="upload" onClick={() => setShowCodexImport(true)}>Bulk import Codex</Button>}
               {connections.length > 0 && proxyPools.length > 0 && (
                 <Button
                   size="sm"
@@ -1481,7 +1486,12 @@ export default function ProviderDetailPage() {
       {bulkActionModal}
 
       {/* Modals */}
-      {providerId === "kiro" ? (
+      {providerId === "codex" && showCodexImport && (
+        <BulkImportCodexModal isOpen onClose={() => setShowCodexImport(false)} onSuccess={fetchConnections} />
+      )}
+      {providerId === "codex" ? (
+        showOAuthModal && <CodexSignInModal onClose={() => setShowOAuthModal(false)} onSuccess={handleOAuthSuccess} />
+      ) : providerId === "kiro" ? (
         <KiroOAuthWrapper
           isOpen={showOAuthModal}
           providerInfo={providerInfo}

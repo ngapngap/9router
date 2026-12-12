@@ -28,8 +28,8 @@ func newIPC(socket string) *http.Client {
 			}
 			return dial.DialContext(ctx, "unix", socket)
 		},
-		MaxIdleConns: 32, MaxIdleConnsPerHost: 32, IdleConnTimeout: 75 * time.Second,
-		ResponseHeaderTimeout: 2 * time.Minute, MaxResponseHeaderBytes: 64 << 10,
+		MaxIdleConns: 32, MaxIdleConnsPerHost: 32, IdleConnTimeout: 30 * time.Second,
+		ResponseHeaderTimeout: precommitTimeout, MaxResponseHeaderBytes: 64 << 10,
 	}
 	return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }

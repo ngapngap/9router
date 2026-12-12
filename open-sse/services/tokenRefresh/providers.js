@@ -111,6 +111,42 @@ export async function refreshAccessToken(provider, refreshToken, credentials, lo
   }, log);
 }
 
+// Public OAuth client: rotate through the configured token endpoint without logging token data.
+export async function refreshCodexToken(refreshToken, log, proxyOptions = null) {
+  if (!refreshToken) return null;
+  return dedupRefresh("codex", refreshToken, async () => {
+    try {
+      const config = PROVIDER_OAUTH.codex;
+      const response = await proxyAwareFetch(config.tokenUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+        body: new URLSearchParams({
+          client_id: config.clientId,
+          grant_type: "refresh_token",
+          refresh_token: refreshToken,
+          scope: config.refresh.scope,
+        }),
+      }, proxyOptions);
+      if (!response.ok) {
+        const { permanent } = classifyOAuthRefreshError(await response.text(), response.status);
+        log?.warn?.("TOKEN_REFRESH", `Codex refresh failed (${response.status})`);
+        return permanent ? { error: "unrecoverable_refresh_error" } : null;
+      }
+      const tokens = await response.json();
+      if (typeof tokens.access_token !== "string" || !tokens.access_token) return null;
+      return {
+        accessToken: tokens.access_token,
+        refreshToken: tokens.refresh_token || refreshToken,
+        idToken: tokens.id_token,
+        expiresIn: tokens.expires_in,
+      };
+    } catch {
+      log?.warn?.("TOKEN_REFRESH", "Codex refresh transport failed");
+      return null;
+    }
+  }, log);
+}
+
 // CLIProxyAPI DeviceFlowClient.RefreshToken: form body (no client_secret) + X-Msh-* headers
 // Delegate to refreshAccessToken("kimi", ...) — profile carries the X-Msh headers.
 export async function refreshKimiToken(refreshToken, credentials, log, proxyOptions = null) {
@@ -289,8 +325,9 @@ export async function refreshKiroToken(refreshToken, providerSpecificData, log, 
   }, log);
 }
 
-export async function refreshAutoClawToken(refreshToken, log, isCn = false, accessToken = "", proxyOptions = null) {
+export async function refreshAutoClawToken(refreshToken, log, isCn = false, accessToken = "", proxyOptions = null, signal) {
   if (!refreshToken) return null;
+  signal?.throwIfAborted();
   return dedupRefresh(isCn ? "autoclaw-cn" : "autoclaw", refreshToken, async () => {
     const part = refreshToken.split(".")[1];
     let deviceId = "";
@@ -309,6 +346,7 @@ export async function refreshAutoClawToken(refreshToken, log, isCn = false, acce
     let lastMsg = "";
     for (const base of bases) {
       for (const path of ["/userapi/v1/refresh", "/userapi/v1/agent-refresh"]) {
+        signal?.throwIfAborted();
         try {
           // ── Client fingerprint (bắt buộc) ──────────────────────────────
           // X-Auth-Sign = MD5(appId&ts&appKey), ts tính bằng GIÂY. Đây là
@@ -345,6 +383,7 @@ export async function refreshAutoClawToken(refreshToken, log, isCn = false, acce
               })(),
             },
             body,
+            ...(signal ? { signal, noAmbiguousRetry: true, redirect: "manual" } : {}),
           }, proxyOptions);
           const data = await response.json().catch(() => null);
           if (data?.code === 0 && data.data?.access_token) {
@@ -367,6 +406,7 @@ export async function refreshAutoClawToken(refreshToken, log, isCn = false, acce
           // stops the host loop (except the 400000 rotate-again hint).
           if (data?.code !== 400002 && data?.code !== 400000) break;
         } catch (error) {
+          if (signal) throw error;
           lastMsg = error.message;
         }
       }
