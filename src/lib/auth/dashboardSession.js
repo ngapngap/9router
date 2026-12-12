@@ -33,6 +33,7 @@ export function shouldUseSecureCookie(request) {
 export async function createDashboardAuthToken(claims = {}) {
   return new SignJWT({ authenticated: true, ...claims })
     .setProtectedHeader({ alg: "HS256" })
+    .setJti(crypto.randomUUID())
     .setIssuedAt()
     .setExpirationTime("24h")
     .sign(SECRET);

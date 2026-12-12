@@ -1,6 +1,7 @@
 // Install the proxy-aware global fetch wrapper used by app-side OAuth requests.
 import "open-sse/utils/proxyFetch.js";
 import { generatePKCE } from "../utils/pkce.js";
+import codex from "./codex.js";
 import autoclaw from "./autoclaw.js";
 import workbuddy from "./workbuddy.js";
 import workbuddyAi from "./workbuddy-ai.js";
@@ -11,21 +12,24 @@ import kilocode from "./kilocode.js";
 export { fetchKiroProfileArn } from "../providerHelpers.js";
 export { validatePastedToken as validatePastedAutoClawToken } from "./autoclaw.js";
 
-export const PROVIDERS = Object.freeze({ autoclaw, workbuddy, "workbuddy-ai": workbuddyAi, glm, kiro, kimi, "kimi-coding": kimi, kilocode });
+export const PROVIDERS = Object.freeze({ autoclaw, codex, workbuddy, "workbuddy-ai": workbuddyAi, glm, kiro, kimi, "kimi-coding": kimi, kilocode });
 export function getProvider(name) {
   if (typeof name !== "string" || !Object.hasOwn(PROVIDERS, name)) throw new Error("Unknown OAuth provider");
   return PROVIDERS[name];
 }
 export function getProviderNames() { return Object.keys(PROVIDERS); }
 
-// The retained providers use only device authorization and AutoClaw's paste flow.
 // Never merge request-supplied configuration into registry-controlled endpoints.
 export async function generateAuthData(providerName, redirectUri) {
   const provider = getProvider(providerName);
-  return { ...generatePKCE(), authUrl: null, redirectUri, flowType: provider.flowType };
+  const pkce = generatePKCE();
+  const authUrl = provider.buildAuthUrl?.(provider.config, redirectUri, pkce.state, pkce.codeChallenge) ?? null;
+  return { ...pkce, authUrl, redirectUri, flowType: provider.flowType };
 }
-export async function exchangeTokens() {
-  throw new Error("Authorization-code exchange is not supported by the retained generic OAuth providers");
+export async function exchangeTokens(providerName, code, redirectUri, codeVerifier) {
+  const provider = getProvider(providerName);
+  if (!provider.exchangeToken) throw new Error("Authorization-code exchange is not supported");
+  return provider.exchangeToken(provider.config, code, redirectUri, codeVerifier);
 }
 export async function requestDeviceCode(providerName, codeChallenge, options = {}) {
   const provider = getProvider(providerName);
