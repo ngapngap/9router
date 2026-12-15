@@ -1,6 +1,6 @@
 {
   "name": "9router-app",
-  "version": "0.5.128",
+  "version": "1.0.0",
   "description": "9Router web dashboard",
   "private": true,
   "engines": {
@@ -54,7 +54,7 @@
     "wreq-js": "^3.2.0",
     "ws": "^8.18.0"
   },
-  "comment_better_sqlite3": "kept in optionalDependencies so npm install doesn't fail on systems without build tools — supported Node >=22.13 uses built-in node:sqlite as fallback; Bun uses bun:sqlite",
+  "comment_better_sqlite3": "kept in optionalDependencies so npm install doesn't fail on systems without build tools \u2014 supported Node >=22.13 uses built-in node:sqlite as fallback; Bun uses bun:sqlite",
   "comment_wreq_js": "optional native TLS transport; packaged with its platform binding for standalone deployments and never downloaded at runtime",
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.18",

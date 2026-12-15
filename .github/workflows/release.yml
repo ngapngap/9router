@@ -1,0 +1,118 @@
+name: Release
+
+# Self-service release flow: pick a version, tag slim, build multi-arch,
+# push ghcr.io/ngapngap/9router:<tag> and promote it to `latest`.
+# Run: gh workflow run release.yml -f version=1.0.1 -f promote_latest=true
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (e.g. 1.0.1) - tag v<version> is cut from master HEAD"
+        required: true
+        type: string
+      promote_latest:
+        description: "Promote this release to :latest"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: docker-publish-${{ github.repository }}
+  cancel-in-progress: false
+  queue: max
+
+env:
+  GHCR_IMAGE: ghcr.io/${{ github.repository }}
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  tag:
+    name: Cut v${{ inputs.version }} tag
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: v${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - id: v
+        run: echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+      - name: Validate version format
+        run: |
+          if ! [[ "${{ inputs.version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must be X.Y.Z (e.g. 1.0.1)"; exit 1
+          fi
+          if git rev-parse "v${{ inputs.version }}" >/dev/null 2>&1; then
+            echo "::error::Tag v${{ inputs.version }} already exists"; exit 1
+          fi
+      - name: Push tag
+        run: |
+          git config user.name "release-bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          git tag -a "v${{ inputs.version }}" -m "Release v${{ inputs.version }}"
+          git push origin "v${{ inputs.version }}"
+
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    needs: tag
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            suffix: amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            suffix: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ inputs.version }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.go-canary
+          platforms: ${{ matrix.platform }}
+          push: true
+          provenance: false
+          tags: ${{ env.GHCR_IMAGE }}:v${{ inputs.version }}-${{ matrix.suffix }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  publish:
+    name: Publish manifest + latest
+    runs-on: ubuntu-24.04
+    needs: [tag, build]
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create and push manifest
+        run: |
+          docker buildx imagetools create -t "$GHCR_IMAGE:v${{ inputs.version }}" \
+            "$GHCR_IMAGE:v${{ inputs.version }}-amd64" "$GHCR_IMAGE:v${{ inputs.version }}-arm64"
+      - name: Promote latest
+        if: ${{ inputs.promote_latest }}
+        run: |
+          docker buildx imagetools create -t "$GHCR_IMAGE:latest" \
+            "$GHCR_IMAGE:v${{ inputs.version }}-amd64" "$GHCR_IMAGE:v${{ inputs.version }}-arm64"
+      - name: Verify
+        run: docker buildx imagetools inspect "$GHCR_IMAGE:v${{ inputs.version }}" | head -12
