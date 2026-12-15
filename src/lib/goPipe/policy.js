@@ -48,6 +48,13 @@ export function tryPipeAttempt({ pipe, executor, execution, attemptId, connectio
     // AutoClaw's real executor transforms prompt and builds the account-bound
     // headers. Clone here so refusal to pipe leaves Node's inline body untouched.
     const { headers, transformedBody } = executor.prepareAttempt({ ...execution, body: structuredClone(execution.body) });
+    // Surface the system prompt the pipe attempt sends so a 406 parseError
+    // log shows what upstream actually refused (inline path sets this via
+    // transformRequest; the pipe path builds the body here).
+    try {
+      const sysMsg = (transformedBody.messages || []).find((m) => m && m.role === 'system');
+      executor.__lastSystem = sysMsg ? (typeof sysMsg.content === 'string' ? sysMsg.content : JSON.stringify(sysMsg.content)) : '';
+    } catch { /* logging aid only */ }
     const payload = Buffer.from(JSON.stringify(transformedBody));
     frame = encodePipeFrame({
       v: 1, kind: 'pipeSpec', requestId: pipe.context.requestId, attemptId,

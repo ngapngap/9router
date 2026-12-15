@@ -389,6 +389,14 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
   const decide = async (report, context, canRetry, credentials, alreadyRefreshed, callbackSignal) => {
     const failure = classifyPipeFailure(report);
+    if (failure.status === 406) {
+      // A 406 is a prompt fingerprint refusal: surface the exact system
+      // prompt the refused attempt sent so a new trigger can be rewritten.
+      try {
+        const executor = getExecutor(provider);
+        console.error("[AutoClaw] 406 pipe system-prompt sent:", String(executor.__lastSystem || "").slice(0, 800));
+      } catch { /* logging aid only */ }
+    }
     if (failure.terminal) return { final: true, status: failure.status, message: failure.message };
     const signal = callbackSignal ? AbortSignal.any([context.controller.signal, callbackSignal]) : context.controller.signal;
     if (canRetry && failure.refresh && !alreadyRefreshed && credentials.refreshToken) {
