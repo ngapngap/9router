@@ -43,6 +43,10 @@ export default function ProfilePage() {
   const [proxyStatus, setProxyStatus] = useState({ type: "", message: "" });
   const [proxyLoading, setProxyLoading] = useState(false);
   const [proxyTestLoading, setProxyTestLoading] = useState(false);
+  const [importToken, setImportToken] = useState("");
+  const [importTokenStatus, setImportTokenStatus] = useState({ type: "", message: "" });
+  const [importTokenLoading, setImportTokenLoading] = useState(false);
+  const [importTokenRevoking, setImportTokenRevoking] = useState(false);
 
   const [isRemoteHost, setIsRemoteHost] = useState(false);
   useEffect(() => {
@@ -197,6 +201,49 @@ export default function ProfilePage() {
       setPassStatus({ type: "error", message: "An error occurred" });
     } finally {
       setPassLoading(false);
+    }
+  };
+
+  const handleImportTokenCreate = async () => {
+    setImportTokenLoading(true);
+    setImportTokenStatus({ type: "", message: "" });
+    try {
+      const res = await fetch("/api/settings/import-token", { method: "POST" });
+      const data = await res.json();
+      if (res.ok) {
+        setImportToken(data.token);
+        setImportTokenStatus({
+          type: "success",
+          message: settings.hasImportToken
+            ? "Token rotated — previous token is now revoked"
+            : "Token created — shown only once, copy it now",
+        });
+      } else {
+        setImportTokenStatus({ type: "error", message: data.error || "Failed to create token" });
+      }
+    } catch (err) {
+      setImportTokenStatus({ type: "error", message: "An error occurred" });
+    } finally {
+      setImportTokenLoading(false);
+    }
+  };
+
+  const handleImportTokenRevoke = async () => {
+    setImportTokenRevoking(true);
+    setImportTokenStatus({ type: "", message: "" });
+    try {
+      const res = await fetch("/api/settings/import-token", { method: "DELETE" });
+      const data = await res.json();
+      if (res.ok) {
+        setImportToken("");
+        setImportTokenStatus({ type: "success", message: "Token revoked — API import is now locked" });
+      } else {
+        setImportTokenStatus({ type: "error", message: data.error || "Failed to revoke token" });
+      }
+    } catch (err) {
+      setImportTokenStatus({ type: "error", message: "An error occurred" });
+    } finally {
+      setImportTokenRevoking(false);
     }
   };
 
@@ -585,6 +632,72 @@ export default function ProfilePage() {
                 </div>
               </form>
             )}
+          </div>
+        </Card>
+
+        {/* Import API Token */}
+        <Card>
+          <div className="flex items-center gap-3 mb-4">
+            <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-500 shrink-0">
+              <span className="material-symbols-outlined text-[20px]">key</span>
+            </div>
+            <h3 className="text-base sm:text-lg font-semibold">Import API Token</h3>
+          </div>
+          <div className="flex flex-col gap-4">
+            <div className="flex items-start sm:items-center justify-between gap-4">
+              <div className="flex-1 min-w-0">
+                <p className="font-medium text-sm sm:text-base">Dedicated import token</p>
+                <p className="text-xs sm:text-sm text-text-muted">
+                  Bearer token for POST /api/oauth/autoclaw/bulk-import — separate from your chat API key.
+                  {settings.hasImportToken ? " A token is configured." : " No token configured — API import is locked."}
+                </p>
+              </div>
+            </div>
+
+            {importToken && (
+              <div className="flex flex-col gap-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/20">
+                <p className="text-xs sm:text-sm text-amber-600 dark:text-amber-400 font-medium">
+                  Copy now — shown only once:
+                </p>
+                <code className="text-xs break-all bg-bg px-2 py-1.5 rounded border border-border select-all">
+                  {importToken}
+                </code>
+                <Button
+                  variant="ghost"
+                  className="self-start text-xs"
+                  onClick={() => navigator.clipboard?.writeText(importToken)}
+                >
+                  Copy to clipboard
+                </Button>
+              </div>
+            )}
+
+            {importTokenStatus.message && (
+              <p className={`text-xs sm:text-sm ${importTokenStatus.type === "error" ? "text-red-500" : "text-green-500"}`}>
+                {importTokenStatus.message}
+              </p>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Button
+                variant="primary"
+                loading={importTokenLoading}
+                onClick={handleImportTokenCreate}
+                className="flex-1"
+              >
+                {settings.hasImportToken ? "Rotate Token" : "Create Token"}
+              </Button>
+              {settings.hasImportToken && (
+                <Button
+                  variant="outline"
+                  loading={importTokenRevoking}
+                  onClick={handleImportTokenRevoke}
+                  className="flex-1 text-red-500 border-red-200 hover:bg-red-50 hover:border-red-300"
+                >
+                  Revoke
+                </Button>
+              )}
+            </div>
           </div>
         </Card>
 
