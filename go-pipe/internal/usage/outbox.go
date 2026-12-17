@@ -232,6 +232,27 @@ func (o *Outbox) replace(records []record) (renamed bool, err error) {
 }
 
 // expire runs with mu held (or before publication in Open).
+func (o *Outbox) dropOldest(n int) error {
+	if n <= 0 || n > len(o.pending) {
+		n = len(o.pending)
+	}
+	if n == 0 {
+		return nil
+	}
+	keep := append([]record(nil), o.pending[n:]...)
+	lost := n
+	renamed, err := o.replace(keep)
+	if renamed {
+		o.reset(keep)
+		o.stats.Lost += uint64(lost)
+	}
+	if err != nil {
+		o.stats.WriteFailures++
+		return ErrStorage
+	}
+	return nil
+}
+
 func (o *Outbox) expire(now time.Time) error {
 	cutoff := now.Add(-maxAge).UnixMilli()
 	keep := make([]record, 0, len(o.pending))
@@ -287,6 +308,23 @@ func (o *Outbox) Append(event ipcv1.PipeUsage) error {
 		if err := o.expire(now); err != nil {
 			o.stats.Lost++
 			return err
+		}
+		// Still full: the delivery loop is stuck (Node unreachable) and the
+		// backlog is younger than maxAge. Make room by dropping the OLDEST
+		// records — losing stale accounting beats refusing fresh events
+		// forever, which silently starves usage accounting entirely.
+		for len(o.pending) >= maxRecords || o.stats.Bytes+int64(len(line)) > maxBytes {
+			if len(o.pending) == 0 {
+				break
+			}
+			dropN := maxRecords / 8
+			if dropN < 1 {
+				dropN = 1
+			}
+			if err := o.dropOldest(dropN); err != nil {
+				o.stats.Lost++
+				return err
+			}
 		}
 		if o.stats.Bytes+int64(len(line)) > maxBytes || len(o.pending) >= maxRecords {
 			o.stats.Lost++
