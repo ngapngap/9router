@@ -52,7 +52,7 @@ export async function handlePipeUsage(request) {
       headers: { "content-type": "application/x-ndjson", "cache-control": "no-store" },
     });
   } catch (err) {
-    console.error("[usage] persistPipeUsageBatch failed:", err?.message || err);eption.
+    console.error("[usage] persistPipeUsageBatch failed:", err?.message || err);
     return failure("usage_commit_failed", 503);
   }
 }
