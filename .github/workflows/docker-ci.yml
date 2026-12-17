@@ -42,7 +42,6 @@ jobs:
           push: true
           tags: |
             ${{ env.GHCR_IMAGE }}:sha-${{ github.sha }}
-            ${{ env.GHCR_IMAGE }}:latest
           build-args: |
             APP_VERSION=dev-${{ github.sha }}
           labels: |
