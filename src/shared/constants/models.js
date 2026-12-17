@@ -39,6 +39,21 @@ export const AI_MODELS = Object.entries(MODELS).flatMap(([alias, models]) =>
 
 export const getModelKind = (m, fallback = null) => m?.kind || m?.type || fallback;
 
+// Realtime (STT) transport options for providers that stream audio — "" means
+// provider default REST; entries below enable the transport picker in the UI.
+export const STT_TRANSPORT_META = {
+  "gemini-live": {
+    label: "Gemini Live (realtime WebSocket)",
+    desc: "Streams audio over bidiGenerateContent and returns incremental transcription segments",
+  },
+};
+export const STT_TRANSPORTS = Object.freeze(Object.keys(STT_TRANSPORT_META));
+
+export function isSttTransport(transport) {
+  if (typeof transport !== "string") return false;
+  return Object.prototype.hasOwnProperty.call(STT_TRANSPORT_META, transport.trim());
+}
+
 // Capacity metadata for UI badges — icon + label + color per capability.
 export const CAPACITY_META = {
   vision: { icon: "visibility", label: "Vision", desc: "Supports image input", color: "text-blue-500" },
