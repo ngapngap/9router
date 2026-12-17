@@ -4,6 +4,7 @@ package usage
 
 import (
 	"bufio"
+	"log"
 	"bytes"
 	"context"
 	"errors"
@@ -449,9 +450,11 @@ func sendBatch(ctx context.Context, client *http.Client, endpoint, token string,
 	req.Header.Set("X-9R-IPC-Token", token)
 	res, err := client.Do(req)
 	if err != nil {
+		log.Printf("usage delivery transport error: %v", err)
 		return ErrDelivery
 	}
 	defer res.Body.Close()
+	log.Printf("usage delivery status=%d ct=%q", res.StatusCode, res.Header.Get("Content-Type"))
 	if res.StatusCode != http.StatusOK || !strings.EqualFold(strings.TrimSpace(strings.SplitN(res.Header.Get("Content-Type"), ";", 2)[0]), "application/x-ndjson") {
 		return ErrDelivery
 	}
