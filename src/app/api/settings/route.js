@@ -12,19 +12,20 @@ const SETTINGS_RESPONSE_HEADERS = {
 };
 
 // Secrets must never be mass-assigned from request body (CWE-915)
-const PROTECTED_SETTING_KEYS = ["password"];
+const PROTECTED_SETTING_KEYS = ["password", "importTokenHash"];
 
 export async function GET() {
   try {
     const settings = await getSettings();
-    const { password, ...safeSettings } = settings;
+    const { password, importTokenHash, ...safeSettings } = settings;
 
     const enableRequestLogs = process.env.ENABLE_REQUEST_LOGS === "true";
 
     return NextResponse.json({
       ...safeSettings,
       enableRequestLogs,
-      hasPassword: !!password
+      hasPassword: !!password,
+      hasImportToken: typeof importTokenHash === "string" && importTokenHash.length === 64,
     }, { headers: SETTINGS_RESPONSE_HEADERS });
   } catch (error) {
     console.log("Error getting settings:", error);

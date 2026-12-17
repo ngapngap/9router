@@ -110,5 +110,8 @@ export async function getCloudUrl() {
 }
 
 export async function exportSettings() {
-  return await readRaw();
+  // sha256 of the import token — safe to export, useless for replay.
+  const raw = await readRaw();
+  const { password: _pw, ...safe } = raw;
+  return safe;
 }

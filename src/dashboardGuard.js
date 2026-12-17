@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import crypto from "node:crypto";
 import { getSettings, validateApiKey } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { verifyDashboardAuthToken } from "@/lib/auth/dashboardSession";
@@ -6,6 +7,29 @@ import { hasTrustedPeerHeaders } from "@/lib/auth/trustedPeer";
 
 const CLI_TOKEN_HEADER = "x-9r-cli-token";
 const CLI_TOKEN_SALT = "9r-cli-auth";
+
+// Dedicated import token (Option B): the ONLY non-cookie path into the AutoClaw
+// bulk-import route. Settings holds sha256(token); the plaintext is shown once
+// at bootstrap/rotate time and never again.
+const IMPORT_PATH = "/api/oauth/autoclaw/bulk-import";
+
+function extractBearerToken(request) {
+  const authHeader = request.headers.get("Authorization");
+  if (!authHeader?.startsWith("Bearer ")) return null;
+  const token = authHeader.slice(7).trim();
+  return token || null;
+}
+
+async function hasValidImportToken(request) {
+  const provided = extractBearerToken(request);
+  if (!provided) return false;
+  const settings = await loadSettings();
+  const expected = settings?.importTokenHash;
+  if (typeof expected !== "string" || expected.length !== 64) return false;
+  const providedHash = crypto.createHash("sha256").update(provided).digest("hex");
+  // Hash-then-compare: constant-time, and no length leak on the plaintext.
+  return crypto.timingSafeEqual(Buffer.from(providedHash), Buffer.from(expected));
+}
 
 let cachedCliToken = null;
 async function getCliToken() {
@@ -177,6 +201,7 @@ export const __test__ = {
   extractApiKey,
   canAccessPublicLlmApi,
   canAccessLocalOnlyRoute,
+  hasValidImportToken,
 };
 
 export async function proxy(request) {
@@ -200,6 +225,11 @@ export async function proxy(request) {
     if (await canAccessPublicLlmApi(request)) return NextResponse.next();
     return NextResponse.json({ error: "API key required for remote API access" }, { status: 401 });
   }
+
+  // Dedicated import token opens exactly one path — narrower than the LLM API key
+  // (which grants chat access) and revocable independently of everything else.
+  if (pathname === IMPORT_PATH && (await hasValidImportToken(request)))
+    return NextResponse.next();
 
   // Deny-by-default for /api/* — public allow-list bypasses, everything else requires auth.
   if (pathname.startsWith("/api/")) {

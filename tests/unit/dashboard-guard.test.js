@@ -287,6 +287,100 @@ describe("dashboard guard local-only access", () => {
   });
 });
 
+describe("dashboard guard import token access", () => {
+  const IMPORT_TOKEN_PLAINTEXT = "it-test-token-plain";
+  const IMPORT_TOKEN_SHA = require("node:crypto")
+    .createHash("sha256")
+    .update(IMPORT_TOKEN_PLAINTEXT)
+    .digest("hex");
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.NINEROUTER_PEER_TOKEN = PEER_TOKEN;
+    mocks.getSettings.mockResolvedValue({
+      requireLogin: true,
+      importTokenHash: IMPORT_TOKEN_SHA,
+    });
+    mocks.validateApiKey.mockResolvedValue(false);
+    mocks.getConsistentMachineId.mockResolvedValue("cli-token");
+    mocks.verifyDashboardAuthToken.mockResolvedValue(false);
+  });
+
+  it("allows remote bulk-import with the dedicated import token", async () => {
+    const response = await proxy(request("/api/oauth/autoclaw/bulk-import", {
+      host: "router.example.com",
+      authorization: `Bearer ${IMPORT_TOKEN_PLAINTEXT}`,
+    }));
+
+    expect(response).toBe(mocks.nextResponse);
+  });
+
+  it("rejects remote bulk-import without any auth", async () => {
+    const response = await proxy(request("/api/oauth/autoclaw/bulk-import", {
+      host: "router.example.com",
+    }));
+
+    expect(response.status).toBe(401);
+  });
+
+  it("rejects remote bulk-import with a wrong bearer token", async () => {
+    const response = await proxy(request("/api/oauth/autoclaw/bulk-import", {
+      host: "router.example.com",
+      authorization: "Bearer wrong-token",
+    }));
+
+    expect(response.status).toBe(401);
+  });
+
+  it("import token does NOT open any other dashboard API path", async () => {
+    const response = await proxy(request("/api/providers", {
+      host: "router.example.com",
+      authorization: `Bearer ${IMPORT_TOKEN_PLAINTEXT}`,
+    }));
+
+    expect(response.status).toBe(401);
+  });
+
+  it("import token does NOT open sibling bulk-import routes", async () => {
+    const response = await proxy(request("/api/oauth/grok-cli/bulk-import", {
+      host: "router.example.com",
+      authorization: `Bearer ${IMPORT_TOKEN_PLAINTEXT}`,
+    }));
+
+    expect(response.status).toBe(401);
+  });
+
+  it("rejects when no import token is configured (settings null)", async () => {
+    mocks.getSettings.mockResolvedValue({ requireLogin: true, importTokenHash: null });
+
+    const response = await proxy(request("/api/oauth/autoclaw/bulk-import", {
+      host: "router.example.com",
+      authorization: `Bearer ${IMPORT_TOKEN_PLAINTEXT}`,
+    }));
+
+    expect(response.status).toBe(401);
+  });
+
+  it("rejects malformed stored hash instead of throwing", async () => {
+    mocks.getSettings.mockResolvedValue({ requireLogin: true, importTokenHash: "short" });
+
+    const response = await proxy(request("/api/oauth/autoclaw/bulk-import", {
+      host: "router.example.com",
+      authorization: `Bearer ${IMPORT_TOKEN_PLAINTEXT}`,
+    }));
+
+    expect(response.status).toBe(401);
+  });
+
+  it("hasValidImportToken helper returns false for non-bearer requests", async () => {
+    const apiRequest = request("/api/oauth/autoclaw/bulk-import", {
+      "x-api-key": IMPORT_TOKEN_PLAINTEXT,
+    });
+
+    await expect(__test__.hasValidImportToken(apiRequest)).resolves.toBe(false);
+  });
+});
+
 describe("dashboard guard helpers", () => {
   it("extracts bearer API keys before x-api-key", () => {
     const apiRequest = request("/v1/chat/completions", {
