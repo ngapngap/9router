@@ -240,24 +240,11 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
 
   const reason = typeof errorText === "string" ? errorText.slice(0, 200) : "Provider error";
 
-  // Dead credentials are removed from the pool instead of cycling through
-  // cooldowns forever. A 401/403 sign-in failure means the upstream session is
-  // gone (password changed, account banned, token revoked) — no cooldown can
-  // fix that. Points exhaustion is recoverable, but if the wallet stays empty
-  // across the recheck cycle the account is worthless: track consecutive
-  // exhausted strikes and delete after the 4th (>= 4 hours of emptiness).
-  const lowerReason = reason.toLowerCase();
-  const isDeadAuth = (status === 401 || status === 403) &&
-    (lowerReason.includes("sign-in failed") || lowerReason.includes("用户未登录") || lowerReason.includes("账号不可用"));
-  const pointsExhaustedStrikes = pointsExhausted
-    ? ((conn?.pointsExhaustedStrikes || 0) + 1)
-    : 0;
-  if (isDeadAuth || pointsExhaustedStrikes >= 4) {
-    const connName = conn?.displayName || conn?.name || conn?.email || connectionId.slice(0, 8);
-    await deleteProviderConnection(connectionId);
-    log.warn("AUTH", `${connName} deleted from pool: ${isDeadAuth ? "dead credentials (auth failed)" : `wallet empty ${pointsExhaustedStrikes} consecutive checks`} [${status}]`);
-    return { shouldFallback: true, cooldownMs: 0 };
-  }
+  // NOTE: 401/403 sign-in failures were observed to fire fleet-wide across
+  // healthy accounts (upstream rate-enforcement), so a single 403 must NOT
+  // delete the connection. Auto-delete is reserved for the points path only
+  // (pointsRecheck deletes after 4 consecutive empty wallet probes, and that
+  // probe reads the real wallet balance — a much stronger dead signal).
 
   // An account-wide refusal (an empty wallet) locks every model of this connection, not
   // just the one that happened to ask. The points re-check job clears it once the wallet
