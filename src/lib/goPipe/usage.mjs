@@ -51,8 +51,8 @@ export async function handlePipeUsage(request) {
     return new Response(encoded, {
       headers: { "content-type": "application/x-ndjson", "cache-control": "no-store" },
     });
-  } catch {
-    // No partial ACK and no data from a rejected event or SQLite exception.
+  } catch (err) {
+    console.error("[usage] persistPipeUsageBatch failed:", err?.message || err);eption.
     return failure("usage_commit_failed", 503);
   }
 }
