@@ -97,6 +97,7 @@ jobs:
             --name "$container" \
             --platform "$PLATFORM" \
             --publish 20128:20128 \
+            --env NINEROUTER_GO_CANARY=1 \
             "${GHCR_IMAGE}@${IMAGE_DIGEST}"
 
           for attempt in {1..45}; do
