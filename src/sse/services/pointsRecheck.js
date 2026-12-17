@@ -65,6 +65,8 @@ export async function recheckPointsForConnection(conn, deps = {}) {
     || (await import("../../../open-sse/services/usage/autoclaw.js")).getAutoClawUsage;
   const update = deps.updateProviderConnection
     || (await import("../../lib/db/repos/connectionsRepo.js")).updateProviderConnection;
+  const del = deps.deleteProviderConnection
+    || (await import("../../lib/db/repos/connectionsRepo.js")).deleteProviderConnection;
 
   const token = tokenOf(conn);
   if (!token) return "skipped";
@@ -100,6 +102,7 @@ export async function recheckPointsForConnection(conn, deps = {}) {
       modelLock___all: null,
       pointsExhaustedUntil: null,
       pointsRecheckAt: null,
+      pointsExhaustedStrikes: 0,
       testStatus: "active",
       lastError: null,
       errorCode: null,
@@ -112,13 +115,25 @@ export async function recheckPointsForConnection(conn, deps = {}) {
   }
 
   if (Number.isFinite(total)) {
+    // Wallet still empty after another recheck cycle: count the strike. After
+    // 4 consecutive empty checks (>= 4 hours of emptiness) the account is
+    // worthless — remove it from the pool instead of extending locks forever.
+    const strikes = (conn.pointsExhaustedStrikes || 0) + 1;
+    if (strikes >= 4) {
+      await del(conn.id);
+      log.warn("POINTS_RECHECK", "wallet empty for 4+ consecutive checks, connection deleted", {
+        id: conn.id, provider: conn.provider,
+      });
+      return "deleted";
+    }
     await update(conn.id, {
       modelLock___all: later(POINTS_EXHAUSTED_COOLDOWN_MS),
       pointsExhaustedUntil: later(POINTS_EXHAUSTED_COOLDOWN_MS),
       pointsRecheckAt: later(POINTS_RECHECK_MS),
+      pointsExhaustedStrikes: strikes,
     });
     log.info("POINTS_RECHECK", "wallet still empty, lock extended", {
-      id: conn.id, provider: conn.provider, until: later(POINTS_EXHAUSTED_COOLDOWN_MS),
+      id: conn.id, provider: conn.provider, until: later(POINTS_EXHAUSTED_COOLDOWN_MS), strikes,
     });
     return "extended";
   }

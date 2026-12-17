@@ -1,4 +1,4 @@
-import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
+import { getProviderConnections, validateApiKey, updateProviderConnection, deleteProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS, POINTS_RECHECK_MS } from "open-sse/config/errorConfig.js";
@@ -239,6 +239,26 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
   if (!shouldFallback) return { shouldFallback: false, cooldownMs: 0 };
 
   const reason = typeof errorText === "string" ? errorText.slice(0, 200) : "Provider error";
+
+  // Dead credentials are removed from the pool instead of cycling through
+  // cooldowns forever. A 401/403 sign-in failure means the upstream session is
+  // gone (password changed, account banned, token revoked) — no cooldown can
+  // fix that. Points exhaustion is recoverable, but if the wallet stays empty
+  // across the recheck cycle the account is worthless: track consecutive
+  // exhausted strikes and delete after the 4th (>= 4 hours of emptiness).
+  const lowerReason = reason.toLowerCase();
+  const isDeadAuth = (status === 401 || status === 403) &&
+    (lowerReason.includes("sign-in failed") || lowerReason.includes("用户未登录") || lowerReason.includes("账号不可用"));
+  const pointsExhaustedStrikes = pointsExhausted
+    ? ((conn?.pointsExhaustedStrikes || 0) + 1)
+    : 0;
+  if (isDeadAuth || pointsExhaustedStrikes >= 4) {
+    const connName = conn?.displayName || conn?.name || conn?.email || connectionId.slice(0, 8);
+    await deleteProviderConnection(connectionId);
+    log.warn("AUTH", `${connName} deleted from pool: ${isDeadAuth ? "dead credentials (auth failed)" : `wallet empty ${pointsExhaustedStrikes} consecutive checks`} [${status}]`);
+    return { shouldFallback: true, cooldownMs: 0 };
+  }
+
   // An account-wide refusal (an empty wallet) locks every model of this connection, not
   // just the one that happened to ask. The points re-check job clears it once the wallet
   // is refilled; pointsRecheckAt is what that job looks for.
@@ -248,6 +268,7 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
     ? {
         pointsExhaustedUntil: new Date(Date.now() + cooldownMs).toISOString(),
         pointsRecheckAt: new Date(Date.now() + POINTS_RECHECK_MS).toISOString(),
+        pointsExhaustedStrikes,
       }
     : {};
 
