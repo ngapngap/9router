@@ -20,7 +20,8 @@ function extractBearerToken(request) {
   return token || null;
 }
 
-async function hasValidImportToken(request) {
+// Shared with the pool-stats route — same token opens read-only pool counts.
+export async function hasValidImportToken(request) {
   const provided = extractBearerToken(request);
   if (!provided) return false;
   const settings = await loadSettings();
