@@ -12,6 +12,8 @@ const CLI_TOKEN_SALT = "9r-cli-auth";
 // bulk-import route. Settings holds sha256(token); the plaintext is shown once
 // at bootstrap/rotate time and never again.
 const IMPORT_PATH = "/api/oauth/autoclaw/bulk-import";
+// Read-only pool counts for the import flow — same token, same trust level.
+const IMPORT_STATS_PATH = "/api/oauth/autoclaw/pool-stats";
 
 function extractBearerToken(request) {
   const authHeader = request.headers.get("Authorization");
@@ -229,9 +231,12 @@ export async function proxy(request) {
     return NextResponse.json({ error: "API key required for remote API access" }, { status: 401 });
   }
 
-  // Dedicated import token opens exactly one path — narrower than the LLM API key
-  // (which grants chat access) and revocable independently of everything else.
-  if (pathname === IMPORT_PATH && (await hasValidImportToken(request)))
+  // Dedicated import token opens exactly these paths — narrower than the LLM
+  // API key (which grants chat access) and revocable independently of all else.
+  if (
+    (pathname === IMPORT_PATH || pathname === IMPORT_STATS_PATH) &&
+    (await hasValidImportToken(request))
+  )
     return NextResponse.next();
 
   // Deny-by-default for /api/* — public allow-list bypasses, everything else requires auth.
