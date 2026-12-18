@@ -228,6 +228,28 @@ export default function ProfilePage() {
     }
   };
 
+  const handleImportTokenReveal = async () => {
+    setImportTokenLoading(true);
+    setImportTokenStatus({ type: "", message: "" });
+    try {
+      const res = await fetch("/api/settings/import-token?reveal=1");
+      const data = await res.json();
+      if (res.ok && data.token) {
+        setImportToken(data.token);
+        setImportTokenStatus({ type: "success", message: "Current token revealed" });
+      } else if (res.ok) {
+        setImportToken("");
+        setImportTokenStatus({ type: "error", message: data.error || "No token stored" });
+      } else {
+        setImportTokenStatus({ type: "error", message: data.error || "Failed to reveal token" });
+      }
+    } catch (err) {
+      setImportTokenStatus({ type: "error", message: "An error occurred" });
+    } finally {
+      setImportTokenLoading(false);
+    }
+  };
+
   const handleImportTokenRevoke = async () => {
     setImportTokenRevoking(true);
     setImportTokenStatus({ type: "", message: "" });
@@ -688,14 +710,24 @@ export default function ProfilePage() {
                 {settings.hasImportToken ? "Rotate Token" : "Create Token"}
               </Button>
               {settings.hasImportToken && (
-                <Button
-                  variant="outline"
-                  loading={importTokenRevoking}
-                  onClick={handleImportTokenRevoke}
-                  className="flex-1 text-red-500 border-red-200 hover:bg-red-50 hover:border-red-300"
-                >
-                  Revoke
-                </Button>
+                <>
+                  <Button
+                    variant="outline"
+                    loading={importTokenLoading}
+                    onClick={handleImportTokenReveal}
+                    className="flex-1"
+                  >
+                    Reveal
+                  </Button>
+                  <Button
+                    variant="outline"
+                    loading={importTokenRevoking}
+                    onClick={handleImportTokenRevoke}
+                    className="flex-1 text-red-500 border-red-200 hover:bg-red-50 hover:border-red-300"
+                  >
+                    Revoke
+                  </Button>
+                </>
               )}
             </div>
           </div>

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import crypto from "node:crypto";
 import { getSettings, updateSettings } from "@/lib/localDb";
 import { isAuthenticated } from "@/dashboardGuard";
+import { encryptSecret, decryptSecret } from "@/lib/auth/secretEncryption";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -30,11 +31,14 @@ export async function POST(request) {
     .update(token)
     .digest("hex");
 
-  await updateSettings({ importTokenHash });
+  await updateSettings({
+    importTokenHash,
+    importTokenEnc: encryptSecret(token),
+  });
 
   return NextResponse.json(
     {
-      token, // shown once — never stored in plaintext
+      token, // shown once — and afterwards revealable via GET ?reveal=1
       tokenHash: importTokenHash,
       usage:
         "curl -X POST <base>/api/oauth/autoclaw/bulk-import -H 'Authorization: Bearer <token>' -d @accounts.json",
@@ -43,22 +47,39 @@ export async function POST(request) {
   );
 }
 
-export async function GET() {
+export async function GET(request) {
+  if (!(await isAuthenticated(request))) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const settings = await getSettings();
-  return NextResponse.json(
-    {
-      configured:
-        typeof settings.importTokenHash === "string" &&
-        settings.importTokenHash.length === 64,
-    },
-    { headers: { "Cache-Control": "no-store" } },
-  );
+  const configured =
+    typeof settings.importTokenHash === "string" &&
+    settings.importTokenHash.length === 64;
+
+  const url = new URL(request.url);
+  if (url.searchParams.get("reveal") !== "1") {
+    return NextResponse.json({ configured }, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  if (!configured) {
+    return NextResponse.json({ configured: false, token: null }, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  const token = decryptSecret(settings.importTokenEnc);
+  if (!token) {
+    return NextResponse.json(
+      { configured: true, token: null, error: "Stored token cannot be decrypted (machine key changed?)" },
+      { status: 404, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  return NextResponse.json({ configured: true, token }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function DELETE(request) {
   if (!(await isAuthenticated(request))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  await updateSettings({ importTokenHash: null });
+  await updateSettings({ importTokenHash: null, importTokenEnc: null });
   return NextResponse.json({ revoked: true });
 }
