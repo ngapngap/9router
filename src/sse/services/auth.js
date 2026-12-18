@@ -240,11 +240,24 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
 
   const reason = typeof errorText === "string" ? errorText.slice(0, 200) : "Provider error";
 
-  // NOTE: 401/403 sign-in failures were observed to fire fleet-wide across
-  // healthy accounts (upstream rate-enforcement), so a single 403 must NOT
-  // delete the connection. Auto-delete is reserved for the points path only
-  // (pointsRecheck deletes after 4 consecutive empty wallet probes, and that
-  // probe reads the real wallet balance — a much stronger dead signal).
+  // Policy (namdm, 2026-12-18): a 401/403 sign-in failure on AutoClaw means the
+  // upstream session is gone (logged out / banned / token revoked) — delete the
+  // connection immediately. The earlier revert treated these as possibly
+  // fleet-wide rate enforcement, but wallet probes confirmed the pattern:
+  // accounts failing refresh with 用户未登录 really are dead (code=410000),
+  // while healthy accounts never hit this path. No cooldown, no strikes.
+  const lowerReason = reason.toLowerCase();
+  const isDeadAuth =
+    (status === 401 || status === 403) &&
+    (lowerReason.includes("sign-in failed") ||
+      reason.includes("用户未登录") ||
+      reason.includes("账号不可用"));
+  if (isDeadAuth && resolveProviderId(provider) === "autoclaw") {
+    const connName = conn?.displayName || conn?.name || conn?.email || connectionId.slice(0, 8);
+    await deleteProviderConnection(connectionId);
+    log.warn("AUTH", `${connName} deleted from pool: dead credentials (sign-in failed) [${status}]`);
+    return { shouldFallback: true, cooldownMs: 0 };
+  }
 
   // An account-wide refusal (an empty wallet) locks every model of this connection, not
   // just the one that happened to ask. The points re-check job clears it once the wallet
