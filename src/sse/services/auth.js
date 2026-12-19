@@ -268,7 +268,7 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
     ? {
         pointsExhaustedUntil: new Date(Date.now() + cooldownMs).toISOString(),
         pointsRecheckAt: new Date(Date.now() + POINTS_RECHECK_MS).toISOString(),
-        pointsExhaustedStrikes,
+        pointsExhaustedStrikes: (conn?.pointsExhaustedStrikes || 0) + 1,
       }
     : {};
 
