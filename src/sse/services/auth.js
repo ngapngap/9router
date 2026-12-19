@@ -1,7 +1,7 @@
 import { getProviderConnections, validateApiKey, updateProviderConnection, deleteProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
-import { MAX_RATE_LIMIT_COOLDOWN_MS, POINTS_RECHECK_MS } from "open-sse/config/errorConfig.js";
+import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import * as log from "../utils/logger.js";
 
@@ -259,22 +259,24 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
     return { shouldFallback: true, cooldownMs: 0 };
   }
 
+  // Policy (namdm, 2026-12-18): 429 Insufficient points on AutoClaw = wallet at
+  // zero → delete the connection immediately, no lock, no recheck. An empty
+  // wallet is useless here and the user re-imports accounts as needed.
+  if (pointsExhausted && resolveProviderId(provider) === "autoclaw") {
+    const connName = conn?.displayName || conn?.name || conn?.email || connectionId.slice(0, 8);
+    await deleteProviderConnection(connectionId);
+    log.warn("AUTH", `${connName} deleted from pool: wallet empty (Insufficient points) [${status}]`);
+    return { shouldFallback: true, cooldownMs: 0 };
+  }
+
   // An account-wide refusal (an empty wallet) locks every model of this connection, not
   // just the one that happened to ask. The points re-check job clears it once the wallet
   // is refilled; pointsRecheckAt is what that job looks for.
   const lockModel = accountWide ? null : model;
   const lockUpdate = buildModelLockUpdate(lockModel, cooldownMs);
-  const exhaustedUpdate = pointsExhausted
-    ? {
-        pointsExhaustedUntil: new Date(Date.now() + cooldownMs).toISOString(),
-        pointsRecheckAt: new Date(Date.now() + POINTS_RECHECK_MS).toISOString(),
-        pointsExhaustedStrikes: (conn?.pointsExhaustedStrikes || 0) + 1,
-      }
-    : {};
 
   await updateProviderConnection(connectionId, {
     ...lockUpdate,
-    ...exhaustedUpdate,
     testStatus: "unavailable",
     lastError: reason,
     errorCode: status,
