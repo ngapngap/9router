@@ -240,23 +240,46 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
 
   const reason = typeof errorText === "string" ? errorText.slice(0, 200) : "Provider error";
 
-  // Policy (namdm, 2026-12-18): a 401/403 sign-in failure on AutoClaw means the
-  // upstream session is gone (logged out / banned / token revoked) — delete the
-  // connection immediately. The earlier revert treated these as possibly
-  // fleet-wide rate enforcement, but wallet probes confirmed the pattern:
-  // accounts failing refresh with 用户未登录 really are dead (code=410000),
-  // while healthy accounts never hit this path. No cooldown, no strikes.
+  // Policy (namdm, 2026-12-18):
+  // - 403 + 用户未登录 (session dead for sure) → delete immediately.
+  // - 账号不可用 alone is ambiguous (could be transient enforcement) → lock 1h,
+  //   delete on the 2nd strike within the window. No cooldown-fixable pattern
+  //   observed for real dead accounts, but this one is worth the caution.
+  // - 401 sign-in failed → delete immediately (refresh path confirms 410000).
   const lowerReason = reason.toLowerCase();
-  const isDeadAuth =
+  const sessionDead =
     (status === 401 || status === 403) &&
-    (lowerReason.includes("sign-in failed") ||
-      reason.includes("用户未登录") ||
-      reason.includes("账号不可用"));
-  if (isDeadAuth && resolveProviderId(provider) === "autoclaw") {
+    (lowerReason.includes("sign-in failed") || reason.includes("用户未登录"));
+  const accountUnavailable =
+    (status === 401 || status === 403) && reason.includes("账号不可用");
+  if (sessionDead && resolveProviderId(provider) === "autoclaw") {
     const connName = conn?.displayName || conn?.name || conn?.email || connectionId.slice(0, 8);
     await deleteProviderConnection(connectionId);
-    log.warn("AUTH", `${connName} deleted from pool: dead credentials (sign-in failed) [${status}]`);
+    log.warn("AUTH", `${connName} deleted from pool: dead session (sign-in failed) [${status}]`);
     return { shouldFallback: true, cooldownMs: 0 };
+  }
+  if (accountUnavailable && resolveProviderId(provider) === "autoclaw") {
+    const strikes = (conn?.accountUnavailableStrikes || 0) + 1;
+    const withinWindow =
+      conn?.accountUnavailableStrikeAt &&
+      Date.now() - new Date(conn.accountUnavailableStrikeAt).getTime() < 2 * 60 * 60 * 1000;
+    const connName = conn?.displayName || conn?.name || conn?.email || connectionId.slice(0, 8);
+    if (strikes >= 2 && withinWindow) {
+      await deleteProviderConnection(connectionId);
+      log.warn("AUTH", `${connName} deleted from pool: 账号不可用 x${strikes} [${status}]`);
+      return { shouldFallback: true, cooldownMs: 0 };
+    }
+    await updateProviderConnection(connectionId, {
+      modelLock___all: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      accountUnavailableStrikes: strikes,
+      accountUnavailableStrikeAt: new Date().toISOString(),
+      testStatus: "unavailable",
+      lastError: reason,
+      errorCode: status,
+      lastErrorAt: new Date().toISOString(),
+    });
+    log.warn("AUTH", `${connName} locked ___all 3600s: 账号不可用 strike ${strikes} [${status}]`);
+    return { shouldFallback: true, cooldownMs: 60 * 60 * 1000 };
   }
 
   // Policy (namdm, 2026-12-18): 429 Insufficient points on AutoClaw = wallet at
