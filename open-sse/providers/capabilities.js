@@ -250,9 +250,14 @@ export const PROVIDER_CAPABILITIES = {
   // thinking shape have to be spelled out here or they are lost.
   "autoclaw": {
     "zai_glm-5.3-flash": { vision: true, reasoning: true, thinkingFormat: "zai", thinkingEffortSupported: true, thinkingCanDisable: false, contextWindow: 1000000, maxOutput: 128000 },
+    // glm-5.4 is multimodal (models.dev: zai:glm-5.4 vision/video/pdf). The
+    // zai_ prefix keeps the id out of the *glm-5.4* catalog match, so without
+    // this entry the adapter sees vision:false and falls back to mimo.
+    "zai_glm-5.4": { vision: true, videoInput: true, pdf: true, reasoning: true, thinkingFormat: "zai", thinkingEffortSupported: true, thinkingCanDisable: false, contextWindow: 1000000, maxOutput: 128000 },
   },
   "aclawgl": {
     "zai_glm-5.3-flash": { vision: true, reasoning: true, thinkingFormat: "zai", thinkingEffortSupported: true, thinkingCanDisable: false, contextWindow: 1000000, maxOutput: 128000 },
+    "zai_glm-5.4": { vision: true, videoInput: true, pdf: true, reasoning: true, thinkingFormat: "zai", thinkingEffortSupported: true, thinkingCanDisable: false, contextWindow: 1000000, maxOutput: 128000 },
   },
   // NVIDIA NIM is OpenAI-compatible → rejects MiniMax/GLM native `thinking` field.
   // Force openai reasoning_effort format for its reasoning models. #issue
