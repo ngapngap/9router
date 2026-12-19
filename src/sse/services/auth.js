@@ -3,6 +3,7 @@ import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/con
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
+import { logPoolRemoval } from "@/sse/services/poolRemovalLog.js";
 import * as log from "../utils/logger.js";
 
 // Mutex to prevent race conditions during account selection
@@ -254,6 +255,13 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
     (status === 401 || status === 403) && reason.includes("账号不可用");
   if (sessionDead && resolveProviderId(provider) === "autoclaw") {
     const connName = conn?.displayName || conn?.name || conn?.email || connectionId.slice(0, 8);
+    logPoolRemoval({
+      connectionId, provider, name: conn?.displayName || conn?.name,
+      email: conn?.email, reason: "sign-in failed (session dead)", status,
+      errorCode: conn?.errorCode, lastError: errorText,
+      priority: conn?.priority, accessToken: conn?.accessToken,
+      lastUsedAt: conn?.lastUsedAt,
+    });
     await deleteProviderConnection(connectionId);
     log.warn("AUTH", `${connName} deleted from pool: dead session (sign-in failed) [${status}]`);
     return { shouldFallback: true, cooldownMs: 0 };
@@ -265,6 +273,13 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
       Date.now() - new Date(conn.accountUnavailableStrikeAt).getTime() < 2 * 60 * 60 * 1000;
     const connName = conn?.displayName || conn?.name || conn?.email || connectionId.slice(0, 8);
     if (strikes >= 2 && withinWindow) {
+      logPoolRemoval({
+        connectionId, provider, name: conn?.displayName || conn?.name,
+        email: conn?.email, reason: `账号不可用 strike ${strikes} (within 2h window)`, status,
+        errorCode: status, lastError: errorText, strikes,
+        priority: conn?.priority, accessToken: conn?.accessToken,
+        lastUsedAt: conn?.lastUsedAt,
+      });
       await deleteProviderConnection(connectionId);
       log.warn("AUTH", `${connName} deleted from pool: 账号不可用 x${strikes} [${status}]`);
       return { shouldFallback: true, cooldownMs: 0 };
@@ -287,6 +302,14 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
   // wallet is useless here and the user re-imports accounts as needed.
   if (pointsExhausted && resolveProviderId(provider) === "autoclaw") {
     const connName = conn?.displayName || conn?.name || conn?.email || connectionId.slice(0, 8);
+    logPoolRemoval({
+      connectionId, provider, name: conn?.displayName || conn?.name,
+      email: conn?.email, reason: "Insufficient points (wallet empty)", status,
+      errorCode: status, lastError: errorText,
+      strikes: conn?.pointsExhaustedStrikes,
+      priority: conn?.priority, accessToken: conn?.accessToken,
+      lastUsedAt: conn?.lastUsedAt,
+    });
     await deleteProviderConnection(connectionId);
     log.warn("AUTH", `${connName} deleted from pool: wallet empty (Insufficient points) [${status}]`);
     return { shouldFallback: true, cooldownMs: 0 };
