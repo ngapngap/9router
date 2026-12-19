@@ -65,8 +65,6 @@ export async function recheckPointsForConnection(conn, deps = {}) {
     || (await import("../../../open-sse/services/usage/autoclaw.js")).getAutoClawUsage;
   const update = deps.updateProviderConnection
     || (await import("../../lib/db/repos/connectionsRepo.js")).updateProviderConnection;
-  const del = deps.deleteProviderConnection
-    || (await import("../../lib/db/repos/connectionsRepo.js")).deleteProviderConnection;
 
   const token = tokenOf(conn);
   if (!token) return "skipped";
@@ -115,25 +113,17 @@ export async function recheckPointsForConnection(conn, deps = {}) {
   }
 
   if (Number.isFinite(total)) {
-    // Wallet still empty after another recheck cycle: count the strike. After
-    // 4 consecutive empty checks (>= 4 hours of emptiness) the account is
-    // worthless — remove it from the pool instead of extending locks forever.
-    const strikes = (conn.pointsExhaustedStrikes || 0) + 1;
-    if (strikes >= 4) {
-      await del(conn.id);
-      log.warn("POINTS_RECHECK", "wallet empty for 4+ consecutive checks, connection deleted", {
-        id: conn.id, provider: conn.provider,
-      });
-      return "deleted";
-    }
+    // Policy (namdm, 2026-12-18): a wallet at 0 is NOT deleted — the quota
+    // resets on a rolling per-account schedule, so the account regains value.
+    // Keep extending the lock; only sign-in failures delete the connection.
     await update(conn.id, {
       modelLock___all: later(POINTS_EXHAUSTED_COOLDOWN_MS),
       pointsExhaustedUntil: later(POINTS_EXHAUSTED_COOLDOWN_MS),
       pointsRecheckAt: later(POINTS_RECHECK_MS),
-      pointsExhaustedStrikes: strikes,
+      pointsExhaustedStrikes: (conn.pointsExhaustedStrikes || 0) + 1,
     });
-    log.info("POINTS_RECHECK", "wallet still empty, lock extended", {
-      id: conn.id, provider: conn.provider, until: later(POINTS_EXHAUSTED_COOLDOWN_MS), strikes,
+    log.info("POINTS_RECHECK", "wallet still empty, lock extended (kept in pool)", {
+      id: conn.id, provider: conn.provider, until: later(POINTS_EXHAUSTED_COOLDOWN_MS),
     });
     return "extended";
   }
