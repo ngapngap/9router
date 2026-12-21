@@ -30,7 +30,7 @@ const (
 	defaultBodyBytes = 128 << 20
 	retainPerRequest = 4 << 20
 	retainGlobal     = 64 << 20
-	resolveSlots     = 24 // bounds frame bytes/decoder memory; 8 failed on the 2026-12-05 17:58 burst, 16 on the 19:07 spike (18 concurrent).
+	resolveSlots     = 48 // bounds frame bytes/decoder memory; 8 failed on the 2026-12-05 17:58 burst, 16 on the 19:07 spike (18 concurrent), 24 on the 2026-12-20/21 agentic load (83 ipc-timeout + 307 capacity-503 in 2h at 2272 req).
 	maxTarget        = 12 << 10
 	ipToken          = "X-9R-IPC-Token"
 	bodyReadTimeout  = 2 * time.Minute
